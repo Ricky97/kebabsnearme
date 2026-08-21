@@ -1,250 +1,475 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kebabs Near Me</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kebabs Near Me</title>
+<meta name="description" content="The closest kebab shop that is open right now.">
+<meta name="theme-color" content="#12100f">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>%F0%9F%A5%99</text></svg>">
+<style>
+  :root {
+    --bg: #12100f;
+    --card: #1c1917;
+    --line: #2c2724;
+    --text: #f5f0ea;
+    --dim: #a09890;
+    --hot: #ff5c39;
+    --open: #4ade80;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px calc(20px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left));
+    -webkit-font-smoothing: antialiased;
+  }
+  main { width: 100%; max-width: 460px; text-align: center; }
 
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      background: #1a1a2e;
-      color: #eee;
-      padding: 20px;
-      text-align: center;
-    }
+  .status { color: var(--dim); font-size: 1rem; }
+  .status .dots::after {
+    content: "";
+    animation: dots 1.4s steps(4, end) infinite;
+  }
+  @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
 
-    h1 {
-      font-size: 2.5rem;
-      margin-bottom: 8px;
-    }
+  .skewer {
+    font-size: 3rem;
+    line-height: 1;
+    margin-bottom: 18px;
+    display: block;
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: .45; transform: scale(.96); } 50% { opacity: 1; transform: scale(1); } }
 
-    .subtitle {
-      color: #aaa;
-      margin-bottom: 40px;
-      font-size: 1.1rem;
-    }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 28px 24px;
+    text-align: left;
+    animation: rise .35s ease-out;
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
-    #find-btn {
-      background: #e94560;
-      color: white;
-      border: none;
-      padding: 18px 40px;
-      font-size: 1.3rem;
-      border-radius: 50px;
-      cursor: pointer;
-      transition: background 0.2s, transform 0.1s;
-    }
-    #find-btn:hover { background: #d63450; }
-    #find-btn:active { transform: scale(0.97); }
-    #find-btn:disabled { background: #666; cursor: not-allowed; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: .8rem;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--open);
+    margin-bottom: 14px;
+  }
+  .badge.unknown { color: var(--dim); }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 0 currentColor;
+    animation: ping 2s ease-out infinite;
+  }
+  @keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(74,222,128,.5); } 100% { box-shadow: 0 0 0 10px rgba(74,222,128,0); } }
+  .badge.unknown .dot { animation: none; }
 
-    #result {
-      margin-top: 30px;
-      max-width: 500px;
-      width: 100%;
-    }
+  h1 { font-size: 1.85rem; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; }
+  .meta { color: var(--dim); margin-top: 10px; font-size: .95rem; }
+  .distance {
+    margin-top: 18px;
+    font-size: 1.05rem;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .distance strong { font-size: 1.5rem; font-weight: 700; letter-spacing: -.02em; }
 
-    .spinner {
-      width: 40px; height: 40px;
-      border: 4px solid #333;
-      border-top-color: #e94560;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-      margin: 0 auto;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
+  a.go {
+    display: block;
+    margin-top: 22px;
+    background: var(--hot);
+    color: #fff;
+    text-decoration: none;
+    text-align: center;
+    font-weight: 600;
+    font-size: 1.05rem;
+    padding: 15px;
+    border-radius: 12px;
+  }
+  a.go:active { transform: scale(.985); }
 
-    .card {
-      background: #16213e;
-      border-radius: 16px;
-      padding: 24px;
-      text-align: left;
-    }
-    .card h2 { font-size: 1.4rem; margin-bottom: 6px; }
-    .card .rating { color: #f5c518; margin-bottom: 8px; }
-    .card .address { color: #aaa; margin-bottom: 4px; }
-    .card .status { margin-bottom: 12px; }
-    .card .status.open { color: #4ecca3; }
-    .card .status.closed { color: #e94560; }
-    .card .walk { color: #ccc; margin-bottom: 16px; }
-    .card a {
-      display: inline-block;
-      background: #e94560;
-      color: white;
-      text-decoration: none;
-      padding: 10px 24px;
-      border-radius: 8px;
-    }
+  .again {
+    margin-top: 18px;
+    background: none;
+    border: 1px solid var(--line);
+    color: var(--dim);
+    font: inherit;
+    font-size: .9rem;
+    padding: 11px 22px;
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .again:hover { color: var(--text); border-color: var(--dim); }
 
-    .error { color: #e94560; font-size: 1.1rem; }
-  </style>
+  .msg { font-size: 1.05rem; }
+  .msg .sub { color: var(--dim); font-size: .92rem; margin-top: 10px; }
+  .foot { margin-top: 22px; color: #6b6560; font-size: .72rem; }
+  .foot a { color: inherit; }
+</style>
 </head>
 <body>
-  <h1>🥙 Kebabs Near Me</h1>
-  <p class="subtitle">Find the closest open kebab shop, walking distance.</p>
-  <button id="find-btn">Find Kebab Near Me</button>
-  <div id="result"></div>
+<main id="app" aria-live="polite"></main>
 
-  <script>
-    const btn = document.getElementById('find-btn');
-    const result = document.getElementById('result');
+<script>
+(function () {
+  "use strict";
 
-    btn.addEventListener('click', () => {
-      btn.disabled = true;
-      result.innerHTML = '<div class="spinner"></div>';
+  var app = document.getElementById("app");
 
-      if (!navigator.geolocation) {
-        showError('Geolocation is not supported by your browser.');
+  var KEYWORDS = "kebab|kebap|kebob|kepab|döner|doner|donner|dürüm|durum|shawarma|shawerma|schawarma|sharwama|gyros|gyro|souvlaki";
+
+  var ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter"
+  ];
+
+  var RADII = [3000, 12000, 40000];
+  var REQUEST_TIMEOUT = 12000;
+  var WEEK = 7 * 1440;
+
+  /* ---------- view ---------- */
+
+  function loading(text) {
+    app.innerHTML =
+      '<span class="skewer">\u{1F959}</span>' +
+      '<p class="status">' + esc(text) + '<span class="dots"></span></p>';
+  }
+
+  function message(title, sub, retry) {
+    app.innerHTML =
+      '<span class="skewer" style="animation:none;opacity:.5">\u{1F959}</span>' +
+      '<p class="msg">' + esc(title) +
+      (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + '</p>' +
+      (retry ? '<button class="again" type="button">Try again</button>' : '');
+    var btn = app.querySelector(".again");
+    if (btn) btn.addEventListener("click", start);
+  }
+
+  function show(shop) {
+    var open = shop.hours && shop.hours.open;
+    var url = "https://www.google.com/maps/dir/?api=1&destination=" +
+      shop.lat + "," + shop.lon + "&travelmode=walking";
+
+    app.innerHTML =
+      '<div class="card">' +
+        '<div class="badge' + (open ? '' : ' unknown') + '">' +
+          '<span class="dot"></span>' +
+          (open ? 'Open now' : 'Hours unknown') +
+        '</div>' +
+        '<h1>' + esc(shop.name) + '</h1>' +
+        '<p class="meta">' + esc(subtitle(shop)) + '</p>' +
+        '<p class="distance"><strong>' + esc(shop.distanceText) + '</strong>' +
+          '<span>' + esc(shop.walkText) + ' walk</span></p>' +
+        '<a class="go" href="' + url + '" target="_blank" rel="noopener">Take me there</a>' +
+      '</div>' +
+      '<button class="again" type="button">Find another</button>' +
+      '<p class="foot">Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p>';
+
+    app.querySelector(".again").addEventListener("click", function () {
+      skip[shop.id] = true;
+      start();
+    });
+  }
+
+  function subtitle(shop) {
+    var bits = [];
+    if (shop.hours && shop.hours.open && shop.hours.until != null) {
+      bits.push("Open until " + clockText(shop.hours.until));
+    }
+    if (shop.address) bits.push(shop.address);
+    return bits.join(" · ") || "Address not listed";
+  }
+
+  /* ---------- flow ---------- */
+
+  var skip = {};
+
+  function start() {
+    loading("Finding you");
+
+    if (!navigator.geolocation) {
+      message("This browser can’t share your location.",
+              "Kebab detection requires it. Sorry.", false);
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      find(pos.coords.latitude, pos.coords.longitude);
+    }, function (err) {
+      if (err && err.code === 1) {
+        message("Location permission denied.",
+                "Allow location access, then try again.", true);
+      } else {
+        message("Couldn’t work out where you are.",
+                "Check your signal and try again.", true);
+      }
+    }, { enableHighAccuracy: false, timeout: 15000, maximumAge: 120000 });
+  }
+
+  function find(lat, lon) {
+    loading("Sniffing out kebabs");
+
+    var i = 0;
+    (function attempt() {
+      if (i >= RADII.length) {
+        message("No open kebab shop nearby.",
+                "Nothing within " + Math.round(RADII[RADII.length - 1] / 1000) +
+                " km is open right now.", true);
         return;
       }
+      var radius = RADII[i++];
 
-      navigator.geolocation.getCurrentPosition(
-        pos => searchKebabs(pos.coords.latitude, pos.coords.longitude),
-        () => showError('Location access denied. Please allow location access and try again.')
-      );
+      overpass(buildQuery(lat, lon, radius)).then(function (data) {
+        var shops = rank(data, lat, lon);
+        var best = shops.find(function (s) { return s.hours && s.hours.open; }) ||
+                   (i >= RADII.length ? shops[0] : null);
+        if (best) show(best);
+        else attempt();
+      }, function () {
+        message("The kebab map is unreachable.",
+                "OpenStreetMap didn’t answer. Try again in a moment.", true);
+      });
+    })();
+  }
+
+  function buildQuery(lat, lon, radius) {
+    var near = "(around:" + radius + "," + lat.toFixed(6) + "," + lon.toFixed(6) + ")";
+    return "[out:json][timeout:30];(" +
+      'nwr["cuisine"~"' + KEYWORDS + '",i]' + near + ";" +
+      'nwr["amenity"~"^(fast_food|restaurant)$"]["name"~"' + KEYWORDS + '",i]' + near + ";" +
+      ");out center tags;";
+  }
+
+  /* Endpoints are tried in order, but the first one that answers becomes the
+     preferred endpoint, so later (wider-radius) queries don't re-pay the
+     timeout for a mirror that is down. */
+  var preferred = 0;
+
+  function overpass(query, attempt) {
+    attempt = attempt || 0;
+    if (attempt >= ENDPOINTS.length) return Promise.reject(new Error("all endpoints failed"));
+
+    var index = (preferred + attempt) % ENDPOINTS.length;
+    var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (controller) controller.abort(); }, REQUEST_TIMEOUT);
+
+    return fetch(ENDPOINTS[index], {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "data=" + encodeURIComponent(query),
+      signal: controller ? controller.signal : undefined
+    }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function (json) {
+      clearTimeout(timer);
+      preferred = index;
+      return json;
+    }, function () {
+      clearTimeout(timer);
+      return overpass(query, attempt + 1);
     });
+  }
 
-    async function searchKebabs(lat, lng) {
-      try {
-        // Use Overpass API to find nearby kebab shops
-        const radius = 5000; // 5km
-        const query = `[out:json][timeout:25];(node["cuisine"="kebab"](around:${radius},${lat},${lng});way["cuisine"="kebab"](around:${radius},${lat},${lng});node["cuisine"="kebab;pizza"](around:${radius},${lat},${lng}););out center body;`;
-        const resp = await fetch('https://overpass-api.de/api/interpreter', {
-          method: 'POST',
-          body: 'data=' + encodeURIComponent(query)
-        });
-        const data = await resp.json();
+  function rank(data, lat, lon) {
+    var now = new Date();
+    var elements = (data && data.elements) || [];
 
-        if (!data.elements || data.elements.length === 0) {
-          showError('No kebab shops found within 5 km. Try a bigger city!');
-          return;
+    return elements.map(function (el) {
+      var elLat = el.lat != null ? el.lat : (el.center && el.center.lat);
+      var elLon = el.lon != null ? el.lon : (el.center && el.center.lon);
+      if (elLat == null || elLon == null) return null;
+
+      var tags = el.tags || {};
+      var metres = haversine(lat, lon, elLat, elLon) * 1.25;
+
+      return {
+        id: el.type + "/" + el.id,
+        name: tags.name || "Unnamed kebab shop",
+        address: addressOf(tags),
+        lat: elLat,
+        lon: elLon,
+        metres: metres,
+        distanceText: distanceText(metres),
+        walkText: Math.max(1, Math.round(metres / 80)) + " min",
+        hours: openNow(tags.opening_hours, now)
+      };
+    }).filter(function (s) {
+      return s && !skip[s.id];
+    }).sort(function (a, b) {
+      return a.metres - b.metres;
+    });
+  }
+
+  function addressOf(tags) {
+    var line = [tags["addr:housenumber"], tags["addr:street"]].filter(Boolean).join(" ");
+    return [line, tags["addr:city"]].filter(Boolean).join(", ");
+  }
+
+  /* ---------- opening hours ---------- */
+  /* Evaluates the common subset of the OSM opening_hours syntax.
+     Returns { open: true, until } when confidently open, null when the value
+     is missing or too exotic to trust. Never guesses "open". */
+
+  var DAY_INDEX = { mo: 0, tu: 1, we: 2, th: 3, fr: 4, sa: 5, su: 6 };
+  var TIMES_RE = /(\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2})(\s*,\s*\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2})*$/;
+  var DAYS_RE = /^[A-Za-z]{2}(-[A-Za-z]{2})?(\s*,\s*[A-Za-z]{2}(-[A-Za-z]{2})?)*$/;
+
+  function openNow(value, now) {
+    if (!value) return null;
+
+    var nowMin = ((now.getDay() + 6) % 7) * 1440 + now.getHours() * 60 + now.getMinutes();
+    var text = value.trim();
+
+    if (/^24\/7$/i.test(text)) return { open: true, until: null };
+    if (/["<>]|sunrise|sunset|dawn|dusk|week |easter|\+/i.test(text)) return null;
+
+    var openSpans = [];
+    var closedSpans = [];
+    var rules = text.split(";");
+
+    for (var i = 0; i < rules.length; i++) {
+      var rule = rules[i].trim();
+      if (!rule) continue;
+
+      var off = false;
+      var offMatch = rule.match(/(^|\s)(off|closed)$/i);
+      if (offMatch) {
+        off = true;
+        rule = rule.slice(0, offMatch.index).trim();
+      }
+
+      var times = [[0, 1440]];
+      var timeMatch = rule.match(TIMES_RE);
+      if (timeMatch) {
+        times = parseTimes(timeMatch[0]);
+        if (!times) return null;
+        rule = rule.slice(0, timeMatch.index).trim();
+      } else if (!off) {
+        return null;
+      }
+
+      if (/^24\/7$/i.test(rule)) rule = "";
+
+      var days = parseDays(rule);
+      if (days === "ignore") continue;
+      if (!days) return null;
+
+      var target = off ? closedSpans : openSpans;
+      for (var d = 0; d < days.length; d++) {
+        for (var t = 0; t < times.length; t++) {
+          target.push([days[d] * 1440 + times[t][0], days[d] * 1440 + times[t][1]]);
         }
-
-        // Calculate walking distance (straight-line × 1.3 as rough walking estimate)
-        const shops = data.elements.map(el => {
-          const elLat = el.lat || el.center?.lat;
-          const elLng = el.lon || el.center?.lon;
-          const dist = haversine(lat, lng, elLat, elLng);
-          const walkDist = dist * 1.3;
-          return { ...el, elLat, elLng, walkDist };
-        });
-
-        // Filter to currently open if possible, then sort by distance
-        const now = new Date();
-        const openShops = shops.filter(s => isLikelyOpen(s, now));
-        const pool = openShops.length > 0 ? openShops : shops;
-        pool.sort((a, b) => a.walkDist - b.walkDist);
-
-        const best = pool[0];
-        const tags = best.tags || {};
-        const name = tags.name || 'Kebab Shop';
-        const street = tags['addr:street'] || '';
-        const houseNum = tags['addr:housenumber'] || '';
-        const city = tags['addr:city'] || '';
-        const address = [houseNum, street, city].filter(Boolean).join(', ') || 'Address not available';
-        const isOpen = openShops.includes(best);
-        const distKm = best.walkDist / 1000;
-        const distText = distKm < 1
-          ? `${Math.round(best.walkDist)} m walk`
-          : `${distKm.toFixed(1)} km walk`;
-        const walkMins = Math.round(best.walkDist / 80); // ~80m/min walking speed
-        const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${best.elLat},${best.elLng}&travelmode=walking`;
-
-        result.innerHTML = `
-          <div class="card">
-            <h2>${esc(name)}</h2>
-            <div class="address">${esc(address)}</div>
-            <div class="status ${isOpen ? 'open' : 'closed'}">${isOpen ? '✅ Likely open now' : '⚠️ May be closed — hours unknown'}</div>
-            <div class="walk">🚶 ${distText} (~${walkMins} min)</div>
-            <a href="${mapsUrl}" target="_blank" rel="noopener">Get Directions</a>
-          </div>
-        `;
-        btn.disabled = false;
-      } catch (e) {
-        console.error('Kebab search error:', e);
-        showError('Something went wrong searching for kebabs. Try again.');
       }
     }
 
-    function haversine(lat1, lon1, lat2, lon2) {
-      const R = 6371000;
-      const toRad = x => x * Math.PI / 180;
-      const dLat = toRad(lat2 - lat1);
-      const dLon = toRad(lon2 - lon1);
-      const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
-      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
+    if (!openSpans.length) return null;
+    if (covers(closedSpans, nowMin)) return { open: false, until: null };
 
-    function isLikelyOpen(shop, now) {
-      const oh = shop.tags?.opening_hours;
-      if (!oh) return false;
-      // Simple check for common patterns like "Mo-Su 10:00-22:00"
-      try {
-        const dayNames = ['Su','Mo','Tu','We','Th','Fr','Sa'];
-        const today = dayNames[now.getDay()];
-        const currentMins = now.getHours() * 60 + now.getMinutes();
-        if (oh.toLowerCase() === '24/7') return true;
-        // Match ranges like "Mo-Fr 11:00-23:00" or "Mo-Su 10:00-02:00"
-        const parts = oh.split(/;\s*/);
-        for (const part of parts) {
-          const match = part.match(/^([A-Za-z, -]+?)\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/);
-          if (!match) continue;
-          const [, days, open, close] = match;
-          if (!dayInRange(today, days)) continue;
-          const openMins = parseTime(open);
-          const closeMins = parseTime(close);
-          if (closeMins > openMins) {
-            if (currentMins >= openMins && currentMins < closeMins) return true;
-          } else {
-            // Wraps past midnight
-            if (currentMins >= openMins || currentMins < closeMins) return true;
-          }
-        }
-      } catch { /* fall through */ }
-      return false;
-    }
+    var hit = covers(openSpans, nowMin);
+    return hit ? { open: true, until: hit[1] % WEEK } : { open: false, until: null };
+  }
 
-    function dayInRange(today, range) {
-      const dayOrder = ['Mo','Tu','We','Th','Fr','Sa','Su'];
-      const segments = range.split(/,\s*/);
-      for (const seg of segments) {
-        if (seg.includes('-')) {
-          const [start, end] = seg.split('-');
-          const si = dayOrder.indexOf(start);
-          const ei = dayOrder.indexOf(end);
-          const ti = dayOrder.indexOf(today);
-          if (si < 0 || ei < 0 || ti < 0) continue;
-          if (si <= ei) { if (ti >= si && ti <= ei) return true; }
-          else { if (ti >= si || ti <= ei) return true; }
-        } else {
-          if (seg === today) return true;
-        }
+  function covers(spans, nowMin) {
+    for (var i = 0; i < spans.length; i++) {
+      var s = spans[i][0], e = spans[i][1];
+      if ((nowMin >= s && nowMin < e) || (nowMin + WEEK >= s && nowMin + WEEK < e)) {
+        return spans[i];
       }
-      return false;
     }
+    return null;
+  }
 
-    function parseTime(t) {
-      const [h, m] = t.split(':').map(Number);
-      return h * 60 + m;
+  function parseTimes(part) {
+    var out = [];
+    var chunks = part.split(",");
+    for (var i = 0; i < chunks.length; i++) {
+      var m = chunks[i].trim().match(/^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/);
+      if (!m) return null;
+      var start = (+m[1]) * 60 + (+m[2]);
+      var end = (+m[3]) * 60 + (+m[4]);
+      if (start > 1440 || end > 1440) return null;
+      if (end <= start) end += 1440;
+      out.push([start, end]);
     }
+    return out;
+  }
 
-    function esc(s) {
-      const d = document.createElement('div');
-      d.textContent = s;
-      return d.innerHTML;
-    }
+  function parseDays(part) {
+    part = part.trim();
+    if (!part) return [0, 1, 2, 3, 4, 5, 6];
+    if (/^(ph|sh)$/i.test(part)) return "ignore";
+    if (!DAYS_RE.test(part)) return null;
 
-    function showError(msg) {
-      result.innerHTML = `<p class="error">${esc(msg)}</p>`;
-      btn.disabled = false;
+    var days = [];
+    var segments = part.split(",");
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i].trim().toLowerCase();
+      var range = seg.split("-");
+      var from = DAY_INDEX[range[0]];
+      var to = range.length > 1 ? DAY_INDEX[range[1]] : from;
+      if (from == null || to == null) {
+        if (/^(ph|sh)$/.test(range[0])) continue;
+        return null;
+      }
+      for (var d = from; ; d = (d + 1) % 7) {
+        days.push(d);
+        if (d === to) break;
+      }
     }
-  </script>
+    return days.length ? days : "ignore";
+  }
+
+  /* ---------- helpers ---------- */
+
+  function haversine(lat1, lon1, lat2, lon2) {
+    var R = 6371000;
+    var rad = Math.PI / 180;
+    var dLat = (lat2 - lat1) * rad;
+    var dLon = (lon2 - lon1) * rad;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * rad) * Math.cos(lat2 * rad) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function distanceText(metres) {
+    if (metres < 950) return Math.round(metres / 10) * 10 + " m";
+    return (metres / 1000).toFixed(1) + " km";
+  }
+
+  function clockText(minuteOfWeek) {
+    var minutes = minuteOfWeek % 1440;
+    if (minutes === 0) return "midnight";
+    var h = Math.floor(minutes / 60), m = minutes % 60;
+    return h + ":" + (m < 10 ? "0" : "") + m;
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  start();
+})();
+</script>
 </body>
 </html>
