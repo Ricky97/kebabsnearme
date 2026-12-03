@@ -75,7 +75,7 @@ async function op(body) {
 }
 
 async function refresh() {
-  if (!groupId || document.hidden || refresh.busy) return;
+  if (!groupId || document.hidden || refresh.busy || drag) return;
   refresh.busy = true;
   try {
     S.group = await api('/g/' + groupId);
@@ -84,7 +84,7 @@ async function refresh() {
     if (S.me && !me()) { S.me = null; store.set('me:' + groupId, null); }
     render();
   } catch (e) {
-    if (!S.group) $('#app').innerHTML = `<div class="landing"><h1>Not found</h1><p class="muted">${esc(e.message)}</p><a class="btn" href="/">Start a new calendar</a></div>`;
+    if (!S.group) $('#app').innerHTML = `<div class="landing"><section class="plate"><div class="plate-inner"><h1>Not found</h1><p class="lede">${esc(e.message)}</p><a class="btn primary" href="/">Start a new calendar</a></div></section></div>`;
   } finally { refresh.busy = false; }
 }
 
@@ -93,7 +93,8 @@ function render() {
   if (!groupId) return renderLanding();
   if (!S.group) return;
   const g = S.group, you = me();
-  const visible = g.members.filter(m => !S.hidden.has(m.id));
+  const painting = S.paint !== undefined && you;
+  const visible = painting ? [you] : g.members.filter(m => !S.hidden.has(m.id));
   const single = visible.length === 1 ? visible[0] : null;
 
   // month grid: Monday start
@@ -107,19 +108,31 @@ function render() {
   for (let i = 0; i < cells; i++) {
     const d = new Date(start); d.setDate(start.getDate() + i);
     const ds = ymd(d);
-    const cls = ['cell', d.getMonth() !== S.month && 'other', ds === today() && 'today', ds === S.selected && 'sel'].filter(Boolean).join(' ');
+    const cls = ['cell', d.getMonth() !== S.month && 'other', ds === today() && 'today', ds === S.selected && !painting && 'sel'].filter(Boolean).join(' ');
     let inner = '';
     if (single) {
       const e = entries(single, ds)[0];
-      if (e) inner = `<div class="big" style="--c:${e.color}">${esc(e.code)}</div>${e.kind === 'rule' ? `<div class="small-time">${esc(hours(e))}</div>` : ''}`;
+      if (e) inner = `<div class="big ${e.off ? 'offday' : ''}" style="--c:${e.color}">${esc(e.code)}</div>${e.kind === 'rule' ? `<div class="small-time">${esc(hours(e))}</div>` : ''}`;
     } else {
       const pills = [];
       for (const m of visible) for (const e of entries(m, ds)) {
-        pills.push(`<span class="pill ${e.off ? 'offday' : ''}" style="--c:${m.color}">${esc(short[m.id])} ${esc(e.code)}</span>`);
+        pills.push(`<span class="pill ${e.off ? 'offday' : ''}" style="--c:${m.color}">${esc(short[m.id])} ${esc(e.kind === 'rule' ? e.name.slice(0, 1).toUpperCase() : e.code)}</span>`);
       }
       inner = `<div class="pills">${pills.slice(0, 4).join('')}${pills.length > 4 ? `<span class="more">+${pills.length - 4}</span>` : ''}</div>`;
     }
     grid += `<button class="${cls}" data-day="${ds}"><span class="num">${d.getDate()}</span>${inner}</button>`;
+  }
+
+  // month tally for one person, like "N 4 · D 2"
+  let tally = '';
+  if (single) {
+    const counts = new Map();
+    for (let day = 1; day <= last.getDate(); day++) {
+      for (const e of entries(single, ymd(new Date(S.year, S.month, day)))) {
+        const k = e.code + e.color; const c = counts.get(k) || { e, n: 0 }; c.n++; counts.set(k, c);
+      }
+    }
+    tally = [...counts.values()].map(({ e, n }) => `<span class="tally"><span class="badge ${e.off ? 'offday' : ''}" style="--c:${e.color}">${esc(e.code)}</span>${n}</span>`).join('');
   }
 
   // day panel
@@ -133,44 +146,53 @@ function render() {
   const rows = visible.map(m => {
     const es = entries(m, S.selected);
     const mine = m.id === S.me;
-    const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="--c:${e.color}">${esc(e.code)}</span><div class="grow"><div>${esc(e.name)}</div><div class="muted" style="font-size:13px">${esc(m.name)} · ${esc(hours(e))}</div></div>`).join('')
-      : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow"><div>Free</div><div class="muted" style="font-size:13px">${esc(m.name)}</div></div>`;
-    return `<${mine ? 'button data-pick' : 'div'} class="item"><span class="dot" style="--c:${m.color}"></span>${body}${mine ? '<span class="muted">Edit</span>' : ''}</${mine ? 'button' : 'div'}>`;
+    const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="--c:${e.color}">${esc(e.code)}</span><div class="grow"><div class="serif">${esc(e.name)}</div><div class="mono sub">${esc(m.name)} · ${esc(hours(e))}</div></div>`).join('')
+      : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow"><div class="serif">Free</div><div class="mono sub">${esc(m.name)}</div></div>`;
+    return `<${mine ? 'button data-pick' : 'div'} class="item"><span class="dot" style="--c:${m.color}"></span>${body}${mine ? '<span class="mono sub">EDIT</span>' : ''}</${mine ? 'button' : 'div'}>`;
   }).join('');
 
   // bottom bar
   let bar;
-  if (S.paint !== undefined && you) {
-    bar = you.shiftTypes.map(t => `<button class="paint ${S.paint === t.id ? 'on' : ''}" style="--c:${t.color}" data-paint="${t.id}" title="${esc(t.name)}">${esc(t.code)}</button>`).join('') +
-      `<button class="paint erase ${S.paint === null ? 'on' : ''}" data-paint="">Clear</button><button class="btn primary small" data-act="done">Done</button>`;
+  if (painting) {
+    bar = you.shiftTypes.map(t => `<button class="paint ${S.paint === t.id ? 'on' : ''} ${t.off ? 'offday' : ''}" style="--c:${t.color}" data-paint="${t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('') +
+      `<button class="paint erase ${S.paint === null ? 'on' : ''}" data-paint=""><b>✕</b><span>Clear</span></button>`;
   } else if (you) {
-    bar = `<button class="btn primary" data-act="edit">✎ Edit my shifts</button><button class="btn" data-act="me"><span class="dot" style="--c:${you.color};display:inline-block"></span> ${esc(you.name)}</button>`;
+    bar = `<button class="btn primary" data-act="edit">✎ Add my shifts</button><button class="btn ghost" data-act="me"><span class="dot" style="--c:${you.color}"></span>${esc(you.name)}</button>`;
   } else {
     bar = `<button class="btn primary" data-act="who">Add yourself to edit</button>`;
   }
+  const cur = painting && you.shiftTypes.find(t => t.id === S.paint);
+  const hint = painting ? (cur ? `Tap or drag across every <b style="color:${cur.color}">${esc(cur.name)}</b> shift you have. Tap again to remove.` : 'Tap or drag across days to clear them.') : '';
 
   $('#app').innerHTML = `
-    <div class="top">
-      <button class="group-name" data-act="group">${esc(g.name)} ▾</button>
+    <div class="hud mono"><span class="frame">ROSTER</span><span>${pad(S.month + 1)}/${S.year}</span><span class="grow"></span><span class="live">● LIVE</span></div>
+    <header class="top">
+      <button class="brand" data-act="group"><span class="seal">✦</span><span class="brand-text"><b class="serif">${esc(g.name)}</b><small class="mono">${g.members.length} ${g.members.length === 1 ? 'PERSON' : 'PEOPLE'} · SHARED ROSTER</small></span></button>
       <span class="grow"></span>
-      <button class="btn small" data-act="share">Share</button>
-      <button class="btn small" data-act="today">Today</button>
-    </div>
-    <div class="month-row">
-      <h1 class="grow">${MONTHS[S.month]} <span>${S.year}</span></h1>
-      <button class="icon-btn" data-act="prev" aria-label="Previous month">‹</button>
-      <button class="icon-btn" data-act="next" aria-label="Next month">›</button>
-    </div>
-    ${g.members.length > 1 ? `<div class="chips">${g.members.map(m => `<button class="chip ${S.hidden.has(m.id) ? 'off' : ''}" data-toggle="${m.id}"><span class="dot" style="--c:${m.color}"></span>${esc(m.name)}</button>`).join('')}</div>` : ''}
-    ${S.paint !== undefined ? `<p class="muted" style="padding:0 16px 8px;font-size:14px">Pick a shift below, then tap days to fill them in.</p>` : ''}
-    <div class="dow">${['M', 'Tu', 'W', 'Th', 'F', 'Sa', 'Su'].map(d => `<div>${d}</div>`).join('')}</div>
-    <div class="grid">${grid}</div>
-    <section class="day">
-      <div class="day-head"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h2><span class="muted">${when}</span></div>
+      <button class="tag" data-act="share">Share</button>
+    </header>
+    <section class="plate ${painting ? 'painting' : ''}">
+      <div class="plate-inner">
+        <div class="row"><span class="eyebrow mono"><span class="dot" style="--c:${painting ? you.color : 'var(--moss)'}"></span>${painting ? `EDITING · ${esc(you.name.toUpperCase())}` : `ROSTER · ${visible.length} OF ${g.members.length} SHOWN`}</span><span class="grow"></span>${painting ? '<button class="btn primary small" data-act="done">✓ Done</button>' : ''}</div>
+        <div class="month-row">
+          <h1 class="serif grow">${MONTHS[S.month]} <em>${S.year}</em></h1>
+          <button class="nav" data-act="prev" aria-label="Previous month">‹</button>
+          <button class="nav today-btn mono" data-act="today">TODAY</button>
+          <button class="nav" data-act="next" aria-label="Next month">›</button>
+        </div>
+        ${!painting && g.members.length > 1 ? `<div class="chips">${g.members.map(m => `<button class="chip mono ${S.hidden.has(m.id) ? 'off' : ''}" data-toggle="${m.id}"><span class="dot" style="--c:${m.color}"></span>${esc(m.name)}</button>`).join('')}</div>` : ''}
+        ${hint ? `<p class="hint">${hint}</p>` : ''}
+        <div class="dow mono">${['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map(d => `<div>${d}</div>`).join('')}</div>
+        <div class="grid">${grid}</div>
+        ${tally ? `<div class="tallies"><span class="mono sub">${MONTHS[S.month].toUpperCase()} TOTALS</span>${tally}</div>` : ''}
+      </div>
+    </section>
+    ${painting ? '' : `<section class="panel">
+      <div class="panel-head"><div><span class="mono eyebrow-dark">DAY LOG · ${esc(when.toUpperCase())}</span><h2 class="serif">${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h2></div></div>
       ${freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
       <div class="list">${rows || `<div class="empty">No one here yet. Share the link with your friends.</div>`}</div>
-    </section>
-    <div class="bar"><div class="bar-inner">${bar}</div></div>`;
+    </section>`}
+    <div class="bar"><div class="bar-inner ${painting ? 'wide' : ''}">${bar}</div></div>`;
 }
 
 // Shortest unique prefix (1–2 letters) of each member's name for the grid pills.
@@ -187,16 +209,20 @@ function shortNames(members) {
 function renderLanding() {
   const recent = store.get('recent', []);
   $('#app').innerHTML = `
+    <div class="hud mono"><span class="frame">ROSTER</span><span>SHARED · NO SIGN UP</span></div>
     <div class="landing">
-      <h1>Shift Calendar</h1>
-      <p class="muted">One shared calendar for your friends. Shift workers set their own day, afternoon and night shifts. Office workers set their regular hours. Everyone sees who's free.</p>
-      <form class="card" id="create">
-        <label for="gname">Calendar name</label>
-        <input id="gname" placeholder="e.g. The crew" maxlength="50" required>
-        <div class="actions"><button class="btn primary">Create calendar</button></div>
-      </form>
-      ${recent.length ? `<div class="card"><h3 class="muted" style="font-size:13px;margin-bottom:8px">YOUR CALENDARS</h3>${recent.map(r => `<a class="item" style="color:inherit;text-decoration:none" href="/g/${esc(r.id)}">${esc(r.name)}</a>`).join('')}</div>` : ''}
-      <p class="muted" style="font-size:14px">No sign up. Anyone with the link can view and add themselves, so only share it with people you trust.</p>
+      <section class="plate"><div class="plate-inner">
+        <span class="eyebrow mono"><span class="dot" style="--c:var(--moss)"></span>SHIFTS · OFFICE HOURS · FREE TIME</span>
+        <h1>See who's on.<span>See who's free.</span></h1>
+        <p class="lede">One shared calendar for your friends. Shift workers set their own day, afternoon and night shifts. Office workers set their hours once.</p>
+        <form id="create">
+          <label for="gname">Calendar name</label>
+          <input id="gname" placeholder="e.g. The crew" maxlength="50" required>
+          <div class="actions"><button class="btn primary">Create calendar</button></div>
+        </form>
+      </div></section>
+      ${recent.length ? `<section class="panel"><span class="mono eyebrow-dark">YOUR CALENDARS</span><div class="list">${recent.map(r => `<a class="item" href="/g/${esc(r.id)}"><span class="grow">${esc(r.name)}</span><span class="mono sub">OPEN ›</span></a>`).join('')}</div></section>` : ''}
+      <p class="fine">Anyone with the link can view and add themselves, so only share it with your group.</p>
     </div>`;
   $('#create').onsubmit = async e => {
     e.preventDefault();
@@ -220,7 +246,7 @@ const head = title => `<div class="dlg-head"><h2>${title}</h2><button class="ico
 dlg.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeDialog(); });
 
 function colorPicker(name, value) {
-  return `<div class="row" style="flex-wrap:wrap">${COLORS.map(c => `<label style="margin:0"><input type="radio" name="${name}" value="${c}" ${c === value ? 'checked' : ''} style="display:none"><span class="dot" style="--c:${c};width:30px;height:30px;display:block;${c === value ? 'outline:3px solid var(--text);outline-offset:2px' : ''}"></span></label>`).join('')}<input type="color" name="${name}-custom" value="${value}"></div>`;
+  return `<div class="row" style="flex-wrap:wrap">${COLORS.map(c => `<label style="margin:0"><input type="radio" name="${name}" value="${c}" ${c === value ? 'checked' : ''} style="display:none"><span class="dot" style="--c:${c};width:30px;height:30px;display:block;cursor:pointer;${c === value ? 'outline:3px solid var(--text);outline-offset:2px' : ''}"></span></label>`).join('')}<input type="color" name="${name}-custom" value="${value}"></div>`;
 }
 function readColor(form, name) {
   const custom = form[name + '-custom'].value;
@@ -273,13 +299,13 @@ function meDialog() {
       <div class="actions"><button class="btn small">Save</button></div>
     </form>
     <div class="section"><h3>My shifts</h3>
-      <p class="muted" style="font-size:13px;margin-bottom:8px">Set what each shift means for you. Tick "counts as free" for things like leave or days off.</p>
-      <div class="list">${m.shiftTypes.map(t => `<button class="item" data-type="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="--c:${t.color}">${esc(t.code)}</span><div class="grow">${esc(t.name)}<div class="muted" style="font-size:13px">${esc(hours(t))}${t.off ? ' · counts as free' : ''}</div></div><span class="muted">›</span></button>`).join('')}</div>
+      <p>Set what each shift means for you. Tick "counts as free" for things like leave or days off.</p>
+      <div class="list">${m.shiftTypes.map(t => `<button class="item" data-type="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="--c:${t.color}">${esc(t.code)}</span><div class="grow">${esc(t.name)}<div class="mono sub">${esc(hours(t))}${t.off ? ' · counts as free' : ''}</div></div><span class="muted">›</span></button>`).join('')}</div>
       <div class="actions"><button class="btn small" data-type="">+ Add shift</button></div>
     </div>
     <div class="section"><h3>Regular hours</h3>
-      <p class="muted" style="font-size:13px;margin-bottom:8px">For a set weekly schedule, like office hours. A shift on a day replaces these.</p>
-      <div class="list">${m.recurring.map(r => `<button class="item" data-rule="${r.id}"><div class="grow">${esc(r.label)}<div class="muted" style="font-size:13px">${r.days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(d => DOW[d]).join(', ')} · ${r.start}–${r.end}${r.every > 1 ? ` · every ${r.every} weeks` : ''}</div></div><span class="muted">›</span></button>`).join('') || '<div class="empty">None</div>'}</div>
+      <p>For a set weekly schedule, like office hours. A shift on a day replaces these.</p>
+      <div class="list">${m.recurring.map(r => `<button class="item" data-rule="${r.id}"><div class="grow">${esc(r.label)}<div class="mono sub">${r.days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(d => DOW[d]).join(', ')} · ${r.start}–${r.end}${r.every > 1 ? ` · every ${r.every} weeks` : ''}</div></div><span class="muted">›</span></button>`).join('') || '<div class="empty">None</div>'}</div>
       <div class="actions"><button class="btn small" data-rule="">+ Add regular hours</button></div>
     </div>
     <div class="actions" style="justify-content:space-between">
@@ -360,7 +386,7 @@ function ruleDialog(r) {
 function pickDialog(ds) {
   const m = me();
   openDialog(`${head(parse(ds).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))}
-    <div class="list">${m.shiftTypes.map(t => `<button class="item" data-set="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="--c:${t.color}">${esc(t.code)}</span><div class="grow">${esc(t.name)}<div class="muted" style="font-size:13px">${esc(hours(t))}</div></div>${m.shifts[ds] === t.id ? '✓' : ''}</button>`).join('')}
+    <div class="list">${m.shiftTypes.map(t => `<button class="item" data-set="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="--c:${t.color}">${esc(t.code)}</span><div class="grow">${esc(t.name)}<div class="mono sub">${esc(hours(t))}</div></div>${m.shifts[ds] === t.id ? '✓' : ''}</button>`).join('')}
     <button class="item" data-set=""><span class="badge offday" style="--c:var(--muted)">–</span><div class="grow">Clear${m.recurring.length ? ' (back to regular hours)' : ''}</div></button></div>`, el => {
     el.querySelectorAll('[data-set]').forEach(b => b.onclick = async () => {
       closeDialog();
@@ -398,13 +424,7 @@ $('#app').addEventListener('click', async e => {
   const d = t.dataset;
   if (d.day) {
     S.selected = d.day;
-    const m = me();
-    if (S.paint !== undefined && m) {
-      const typeId = S.paint && m.shifts[d.day] === S.paint ? null : S.paint; // tap again to clear
-      if (typeId) m.shifts[d.day] = typeId; else delete m.shifts[d.day]; // instant feedback
-      render();
-      return op({ type: 'setShifts', memberId: m.id, dates: [d.day], typeId });
-    }
+    if (S.paint !== undefined && me()) return;
     const [y, mo] = d.day.split('-').map(Number);
     if (mo - 1 !== S.month) { S.year = y; S.month = mo - 1; }
     return render();
@@ -420,7 +440,7 @@ $('#app').addEventListener('click', async e => {
     case 'prev': S.month--; if (S.month < 0) { S.month = 11; S.year--; } return render();
     case 'next': S.month++; if (S.month > 11) { S.month = 0; S.year++; } return render();
     case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); return render();
-    case 'edit': S.paint = me().shiftTypes[0]?.id ?? null; return render();
+    case 'edit': S.paint = me().shiftTypes[0]?.id ?? null; S.year = parse(S.selected).getFullYear(); S.month = parse(S.selected).getMonth(); return render();
     case 'done': S.paint = undefined; return render();
     case 'me': return meDialog();
     case 'who': return whoDialog();
@@ -429,9 +449,40 @@ $('#app').addEventListener('click', async e => {
   }
 });
 
+// paint: tap or drag across days. The first day decides whether we add or remove.
+let drag = null;
+$('#app').addEventListener('pointerdown', e => {
+  const cell = e.target.closest('[data-day]'); const m = me();
+  if (!cell || S.paint === undefined || !m) return;
+  e.preventDefault();
+  const ds = cell.dataset.day;
+  const typeId = S.paint && m.shifts[ds] === S.paint ? null : S.paint;
+  drag = { m, typeId, done: new Set() };
+  paintDay(ds);
+});
+window.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const cell = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-day]');
+  if (cell) paintDay(cell.dataset.day);
+});
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+function paintDay(ds) {
+  if (drag.done.has(ds)) return;
+  drag.done.add(ds);
+  if (drag.typeId) drag.m.shifts[ds] = drag.typeId; else delete drag.m.shifts[ds];
+  navigator.vibrate?.(8);
+  render();
+}
+function endDrag() {
+  if (!drag) return;
+  const { m, typeId, done } = drag; drag = null;
+  op({ type: 'setShifts', memberId: m.id, dates: [...done], typeId });
+}
+
 // swipe between months
 let touchX = null;
-$('#app').addEventListener('touchstart', e => { if (e.target.closest('.grid')) touchX = e.touches[0].clientX; }, { passive: true });
+$('#app').addEventListener('touchstart', e => { if (e.target.closest('.grid') && S.paint === undefined) touchX = e.touches[0].clientX; }, { passive: true });
 $('#app').addEventListener('touchend', e => {
   if (touchX === null) return;
   const dx = e.changedTouches[0].clientX - touchX; touchX = null;
@@ -442,4 +493,4 @@ $('#app').addEventListener('touchend', e => {
 setInterval(refresh, 15000);
 document.addEventListener('visibilitychange', refresh);
 
-if (groupId) { $('#app').innerHTML = '<div class="empty">Loading…</div>'; refresh(); } else render();
+if (groupId) { $('#app').innerHTML = '<div class="hud mono"><span class="frame">ROSTER</span><span>LOADING…</span></div>'; refresh(); } else render();
