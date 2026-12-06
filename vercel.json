@@ -3,8 +3,14 @@
   "buildCommand": "",
   "outputDirectory": "public",
   "rewrites": [
-    { "source": "/api/:path*", "destination": "/api/index?route=:path*" },
-    { "source": "/g/:id", "destination": "/index.html" }
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?route=:path*"
+    },
+    {
+      "source": "/g/:id",
+      "destination": "/index.html"
+    }
   ],
-  "functions": { "api/index.js": { "includeFiles": "server.js" } }
+  "framework": null
 }
