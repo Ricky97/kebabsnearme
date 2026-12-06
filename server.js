@@ -43,7 +43,9 @@ function postgresStorage(url) {
   const clean = url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, '');
   const pool = new Pool({ connectionString: clean, max: 3, ssl: local ? false : { rejectUnauthorized: false } });
   let ready;
-  const init = () => ready ||= pool.query('CREATE TABLE IF NOT EXISTS calendars (id text PRIMARY KEY, doc jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
+  // Row level security with no policies blocks Supabase's public API from the table. The app's own role owns it, so it still has access.
+  const init = () => ready ||= pool.query(`CREATE TABLE IF NOT EXISTS calendars (id text PRIMARY KEY, doc jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE calendars ENABLE ROW LEVEL SECURITY;`).catch(e => { ready = null; throw e; });
   return {
     async get(id) { await init(); const { rows } = await pool.query('SELECT doc FROM calendars WHERE id = $1', [id]); return rows[0]?.doc || null; },
     async create(g) { await init(); await pool.query('INSERT INTO calendars (id, doc) VALUES ($1, $2)', [g.id, g]); },
