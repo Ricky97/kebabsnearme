@@ -7,10 +7,10 @@ const crypto = require('crypto');
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-fs.mkdirSync(DATA_DIR, { recursive: true });
 
-// ---------- storage: one JSON file per group ----------
-const cache = new Map();
+// ---------- storage ----------
+// With DATABASE_URL set (e.g. Neon Postgres on Vercel) calendars live in Postgres.
+// Without it they are saved as JSON files in DATA_DIR, handy for running locally.
 const ID_RE = /^[A-Za-z0-9]{8,32}$/;
 
 function newId(len = 10) {
@@ -18,22 +18,44 @@ function newId(len = 10) {
   const bytes = crypto.randomBytes(len);
   return Array.from(bytes, b => chars[b % chars.length]).join('');
 }
-function fileFor(id) { return path.join(DATA_DIR, id + '.json'); }
-function load(id) {
-  if (!ID_RE.test(id)) return null;
-  if (cache.has(id)) return cache.get(id);
-  try {
-    const g = JSON.parse(fs.readFileSync(fileFor(id), 'utf8'));
-    cache.set(id, g);
-    return g;
-  } catch { return null; }
+
+const DB_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+const storage = DB_URL ? postgresStorage(DB_URL) : fileStorage(DATA_DIR);
+
+function fileStorage(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = id => path.join(dir, id + '.json');
+  const get = async id => { try { return JSON.parse(fs.readFileSync(file(id), 'utf8')); } catch { return null; } };
+  const put = async g => { fs.writeFileSync(file(g.id) + '.tmp', JSON.stringify(g)); fs.renameSync(file(g.id) + '.tmp', file(g.id)); };
+  return {
+    get, create: put,
+    async update(id, fn) { const g = await get(id); if (!g) return null; const r = fn(g); g.updatedAt = Date.now(); await put(g); return { g, r }; },
+  };
 }
-function save(g) {
-  g.updatedAt = Date.now();
-  const tmp = fileFor(g.id) + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(g));
-  fs.renameSync(tmp, fileFor(g.id));
-  cache.set(g.id, g);
+
+function postgresStorage(url) {
+  const { Pool } = require('pg');
+  const pool = new Pool({ connectionString: url, max: 3, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false } });
+  let ready;
+  const init = () => ready ||= pool.query('CREATE TABLE IF NOT EXISTS calendars (id text PRIMARY KEY, doc jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
+  return {
+    async get(id) { await init(); const { rows } = await pool.query('SELECT doc FROM calendars WHERE id = $1', [id]); return rows[0]?.doc || null; },
+    async create(g) { await init(); await pool.query('INSERT INTO calendars (id, doc) VALUES ($1, $2)', [g.id, g]); },
+    // Lock the row so two friends saving at once don't overwrite each other.
+    async update(id, fn) {
+      await init();
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        const { rows } = await c.query('SELECT doc FROM calendars WHERE id = $1 FOR UPDATE', [id]);
+        if (!rows[0]) { await c.query('ROLLBACK'); return null; }
+        const g = rows[0].doc; const r = fn(g); g.updatedAt = Date.now();
+        await c.query('UPDATE calendars SET doc = $2, updated_at = now() WHERE id = $1', [id, g]);
+        await c.query('COMMIT');
+        return { g, r };
+      } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+    },
+  };
 }
 
 // ---------- validation helpers ----------
@@ -171,35 +193,45 @@ function serveStatic(res, urlPath) {
   send(res, 200, fs.readFileSync(file), MIME[path.extname(file)] || 'application/octet-stream');
 }
 
-http.createServer(async (req, res) => {
+async function handler(req, res) {
   const url = new URL(req.url, 'http://x');
-  const parts = url.pathname.split('/').filter(Boolean);
+  const route = url.searchParams.get('route'); // set by the Vercel rewrite
+  const pathname = route !== null ? '/api/' + route : url.pathname;
+  const parts = pathname.split('/').filter(Boolean);
   try {
-    if (parts[0] !== 'api') return serveStatic(res, url.pathname);
+    if (parts[0] !== 'api') return serveStatic(res, pathname);
 
-    // POST /api/g  -> create group
+    // POST /api/g  -> create calendar
     if (req.method === 'POST' && parts.length === 2 && parts[1] === 'g') {
       const body = await readBody(req);
-      const g = { id: newId(12), name: str(body.name, 50) || 'Our calendar', members: [], createdAt: Date.now() };
-      save(g);
+      const g = { id: newId(12), name: str(body.name, 50) || 'Our calendar', members: [], createdAt: Date.now(), updatedAt: Date.now() };
+      await storage.create(g);
       return send(res, 201, g);
     }
 
-    const g = parts[1] === 'g' && load(parts[2] || '');
-    if (!g) return send(res, 404, { error: 'Calendar not found' });
+    const id = parts[1] === 'g' && ID_RE.test(parts[2] || '') ? parts[2] : null;
+    if (!id) return send(res, 404, { error: 'Not found' });
 
     // GET /api/g/:id
-    if (req.method === 'GET' && parts.length === 3) return send(res, 200, g);
+    if (req.method === 'GET' && parts.length === 3) {
+      const g = await storage.get(id);
+      return g ? send(res, 200, g) : send(res, 404, { error: 'Calendar not found' });
+    }
 
     // POST /api/g/:id/op
     if (req.method === 'POST' && parts[3] === 'op') {
       const op = await readBody(req);
-      const result = apply(g, op);
-      save(g);
-      return send(res, 200, { group: g, result });
+      const out = await storage.update(id, g => apply(g, op));
+      return out ? send(res, 200, { group: out.g, result: out.r }) : send(res, 404, { error: 'Calendar not found' });
     }
     send(res, 404, { error: 'Not found' });
   } catch (e) {
+    console.error(e);
     send(res, 400, { error: e.message });
   }
-}).listen(PORT, () => console.log(`Calendar running on http://localhost:${PORT}`));
+}
+
+module.exports = handler;
+if (require.main === module) {
+  http.createServer(handler).listen(PORT, () => console.log(`Calendar running on http://localhost:${PORT}`));
+}

@@ -11,16 +11,16 @@ A simple shared calendar for a group of friends. Shift workers mark their day, a
 - **Regular hours.** For office workers: e.g. Mon–Fri 9–5, every week or every 2 weeks. Marking a shift on a day (like Leave) replaces your regular hours for that day.
 - **Who's free.** Tap any day to see what everyone has on and who's free. Tap names at the top to show or hide people. Show just one person to see their roster in big codes.
 
-## Run it
+## Run it locally
 
-Needs Node 18 or newer. No dependencies.
+Needs Node 18 or newer.
 
 ```bash
-npm start
+npm install && npm start
 ```
 
-Open http://localhost:3000. Set `PORT` to change the port and `DATA_DIR` to change where calendars are saved (default `./data`, one JSON file per calendar).
+Open http://localhost:3000. Without a database, calendars are saved as JSON files in `./data` (change with `DATA_DIR`).
 
 ## Hosting
 
-Any host that runs Node and keeps files on disk works, e.g. Render, Railway or Fly.io (attach a small persistent disk and point `DATA_DIR` at it), or a home server / Raspberry Pi. Back up the `data` folder to keep your calendars safe.
+It's set up for Vercel: static files in `public/`, the API in `api/index.js`, routes in `vercel.json`. Set `DATABASE_URL` (or `POSTGRES_URL`) to a Postgres database, e.g. Neon from the Vercel Marketplace. The table is created on first use.
