@@ -929,6 +929,15 @@ function openDialog(html, mount) {
 const closeDialog = () => dlg.close();
 wireCodes($('#app')); wireCodes(dlg);
 dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close]')) closeDialog(); });
+// Date buttons: open the date picker on any tap or click (desktop browsers don't on their own).
+// Where the browser can't open it for us, show the plain date box instead.
+dlg.addEventListener('click', e => {
+  const chip = e.target.closest('.date-chip'); if (!chip) return;
+  const input = chip.querySelector('input[type=date]');
+  if (!input || chip.classList.contains('typing')) return;
+  try { if (!input.showPicker) throw 0; e.preventDefault(); input.showPicker(); }
+  catch { chip.classList.add('typing'); input.focus(); input.addEventListener('blur', () => chip.classList.remove('typing'), { once: true }); }
+});
 const head = title => `<div class="dlg-head"><h2>${title}</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>`;
 
 const colorPicker = (name, value) => `<div class="colors">${(COLORS.includes(value) ? COLORS : [...COLORS, value]).map(c => `<label><input type="radio" name="${name}" value="${c}" ${c === value ? 'checked' : ''}><span style="--c:${c}"></span></label>`).join('')}</div>`;
