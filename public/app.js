@@ -186,11 +186,28 @@ function startsOn(e, c) {
   return false;
 }
 // Life events on a day (all-day first, then by start time). Each one carries "occ", the day that repeat started.
-const eventsOn = (m, ds) => (m.events || []).flatMap(e => {
-  if (!e.repeat && (ds < e.date || ds > (e.until || e.date))) return [];
-  for (let k = 0; k <= span(e); k++) { const c = addDays(ds, -k); if (startsOn(e, c)) return [{ ...e, occ: c }]; }
-  return [];
-}).sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+// Events you're invited to (and haven't said no to) show on your calendar too, with "owner" set to who made them.
+// In everyone's view they only show under the person who made them, so nothing shows twice.
+const occOn = (e, ds) => {
+  if (!e.repeat && (ds < e.date || ds > (e.until || e.date))) return null;
+  for (let k = 0; k <= span(e); k++) { const c = addDays(ds, -k); if (startsOn(e, c)) return c; }
+  return null;
+};
+const invited = (e, m) => !!e.guests && m.id in e.guests && e.guests[m.id] !== 'no';
+function eventsOn(m, ds, withInvites = m.id === me()?.id) {
+  const out = [];
+  for (const e of m.events || []) { const c = occOn(e, ds); if (c) out.push({ ...e, occ: c, owner: m }); }
+  if (withInvites) for (const o of S.group?.members || []) if (o.id !== m.id) for (const e of o.events || []) {
+    if (!invited(e, m)) continue;
+    const c = occOn(e, ds); if (c) out.push({ ...e, occ: c, owner: o });
+  }
+  return out.sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+}
+// Invites you haven't answered yet, for events that haven't finished.
+const pendingInvites = you => (S.group?.members || []).flatMap(o => o.id === you.id ? [] : (o.events || [])
+  .filter(e => e.guests?.[you.id] === '' && (e.repeat ? !e.repeatUntil || e.repeatUntil >= today() : (e.until || e.date) >= today()))
+  .map(e => [o, e])).sort((a, b) => a[1].date.localeCompare(b[1].date));
+const guestNames = e => Object.keys(e.guests || {}).map(id => S.group?.members.find(x => x.id === id)).filter(Boolean);
 
 // ---------- timed items for the week, day and list views ----------
 const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
@@ -210,12 +227,12 @@ function dayItems(m, ds) {
     }
   }
   for (const ev of eventsOn(m, ds)) {
-    const x = { m, ds, type: 'event', ev, title: evTitle(m, ev), color: m.color, time: evTime(ev) };
+    const x = { m: ev.owner, ds, type: 'event', ev, title: evTitle(m, ev), color: ev.owner.color, time: evTime(ev) };
     if (!ev.start) put(x); else { const a = mins(ev.start), b = mins(ev.end); put(x, a, b > a ? b : 1440); }
   }
   return { allDay, timed };
 }
-const isFree = (m, ds) => !holidayOn(m, ds) && entries(m, ds).every(e => e.off) && !eventsOn(m, ds).some(e => e.busy);
+const isFree = (m, ds) => !holidayOn(m, ds) && entries(m, ds).every(e => e.off) && !eventsOn(m, ds, true).some(e => e.busy && (e.owner === m || e.guests[m.id] === 'yes'));
 // Private event titles are saved on your account (or this phone if signed out); friends see "Busy".
 const secrets = () => (U ? U.secrets || {} : store.get('secrets', {}));
 async function setSecret(id, title) {
@@ -224,7 +241,7 @@ async function setSecret(id, title) {
   if (title) sec[id] = title; else delete sec[id];
   store.set('secrets', sec);
 }
-const evTitle = (m, e) => (e.private && m.id === me()?.id ? secrets()[e.id] || 'Busy' : e.title);
+const evTitle = (m, e) => { const o = e.owner || m; return e.private && o.id === me()?.id ? secrets()[e.id] || 'Busy' : e.title; };
 const evTime = e => (e.start ? `${e.start}–${e.end}` : 'All day');
 const repeatText = e => (e.repeat ? REPEAT_TEXT[e.repeat] + (e.repeatUntil ? ` until ${fmtDay(e.repeatUntil)}` : '') : '');
 const fmtDay = ds => parse(ds).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
@@ -727,7 +744,7 @@ function renderCalendar() {
         : `<div class="name">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div><div class="meta">No shift</div>`}</div>`;
     const evRows = eventsOn(m, S.selected).map(ev => {
       const extra = [ev.until ? `until ${fmtDay(ev.until)}` : '', ev.busy ? 'not free' : '', ev.private && mine ? '🔒 only you see this' : ''].filter(Boolean).join(' · ');
-      return `<button class="item" data-hit="${hit({ m, ds: S.selected, type: 'event', ev, title: evTitle(m, ev), color: m.color, time: evTime(ev) })}"><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div><span class="go">›</span></button>`;
+      return `<button class="item" data-hit="${hit({ m: ev.owner, ds: S.selected, type: 'event', ev, title: evTitle(m, ev), color: ev.owner.color, time: evTime(ev) })}"><span class="badge evb" style="--c:${ev.owner.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div><span class="go">›</span></button>`;
     }).join('');
     return `<${mine ? 'button data-pick' : 'div'} class="item">${body}${mine ? '<span class="go">Change ›</span>' : ''}</${mine ? 'button' : 'div'}>${evRows}`;
   }).join('');
@@ -755,6 +772,7 @@ function renderCalendar() {
       <button class="btn small ${alone ? 'primary' : ''}" data-act="share">Invite</button>`}
     </header>
     ${you && !painting && showMigrate() ? `<div class="hint row"><span class="grow">Make an account so this calendar works on all your devices.</span><button class="btn primary small" data-act="migrate">Make account</button><button class="icon-btn" data-act="migrate-later" aria-label="Not now">✕</button></div>` : ''}
+    ${you && !painting && pendingInvites(you).length ? (() => { const all = pendingInvites(you), [o, e] = all[0]; return `<div class="hint row invite-hint"><span class="grow"><b>${esc(o.name)}</b> invited you to <b>${esc(e.title)}</b> · ${esc(fmtDay(e.date))}${all.length > 1 ? ` <span class="muted">(+${all.length - 1} more)</span>` : ''}</span><button class="btn primary small" data-invite="${o.id}:${e.id}">Answer</button></div>`; })() : ''}
     ${you && !painting ? `<div class="toggle" role="group" aria-label="Whose calendar"><button data-view="me" aria-pressed="${view === 'me'}">Just me</button><button data-view="all" aria-pressed="${view === 'all'}">Everyone</button></div>` : ''}
     <section class="card cal ${painting ? 'editing' : ''}">
       ${painting ? '' : `<div class="modes" role="group" aria-label="Calendar view">${MODES.map(([k, n]) => `<button data-mode="${k}" aria-pressed="${mode === k}">${n}</button>`).join('')}</div>`}
@@ -814,7 +832,7 @@ function monthView(g, visible, single, painting, short) {
         pills.push(`<span class="pill ${e.off ? 'offday' : ''}" style="--c:${m.color}">${esc(short[m.id])} ${esc(e.kind === 'rule' ? e.name.slice(0, 1).toUpperCase() : e.code)}</span>`);
       }
       for (const m of visible) for (const ev of eventsOn(m, ds)) {
-        pills.push(`<span class="pill evp" style="--c:${m.color}">${esc(short[m.id])} ${esc(evTitle(m, ev))}</span>`);
+        pills.push(`<span class="pill evp" style="--c:${ev.owner.color}">${esc(short[m.id])} ${esc(evTitle(m, ev))}</span>`);
       }
       inner = `<div class="pills">${pills.slice(0, 4).join('')}${pills.length > 4 ? `<span class="more">+${pills.length - 4}</span>` : ''}</div>`;
     }
@@ -1121,6 +1139,7 @@ function eventDialog(ev, preset = {}) {
   ev = ev || { id: rid(), title: '', date: S.selected, until: '', start: '', end: '', busy: false, private: false, repeat: '', repeatUntil: '', ...preset };
   const title = isNew ? '' : evTitle(m, ev);
   const tk = timeKey(ev);
+  const others = S.group.members.filter(o => o.id !== m.id);
   openDialog(`${head(isNew ? 'New event' : 'Edit event')}
     <form id="ef" class="evform">
       <input class="ev-title" name="title" value="${esc(title)}" maxlength="60" placeholder="What's on?" aria-label="What's on?" required ${isNew ? 'autofocus' : ''}>
@@ -1140,6 +1159,9 @@ function eventDialog(ev, preset = {}) {
         ${chipRow('repeat', [['', 'Never'], ['weekly', 'Weekly'], ['fortnightly', 'Fortnightly'], ['monthly', 'Monthly'], ['yearly', 'Yearly'], ['daily', 'Daily']], ev.repeat || '', 'Repeat')}
         <div id="eru" ${ev.repeat ? '' : 'hidden'}><label class="date-chip small-chip"><span class="to">Stop on</span><input type="date" name="repeatUntil" value="${ev.repeatUntil || ''}" aria-label="Stop on"><span id="erut">${ev.repeatUntil ? esc(fmtDay(ev.repeatUntil)) : 'Never stops'}</span></label></div></div>
 
+      ${others.length ? `<div class="field" id="einv" ${ev.private ? 'hidden' : ''}><span class="field-label">Invite</span>
+        <div class="seg">${others.map(o => `<label class="seg-chip"><input type="checkbox" name="guest" value="${o.id}" ${o.id in (ev.guests || {}) ? 'checked' : ''}><span><i class="dot" style="--c:${o.color}"></i>${esc(o.name)}</span></label>`).join('')}</div>
+        <p class="field-hint">It shows on their calendar and they can say if they're going.</p></div>` : ''}
       <div class="switches">
         ${switchRow('busy', ev.busy, "I'm not free", 'Shows you as busy to friends')}
         ${switchRow('private', ev.private, 'Private', U ? 'Friends see "Busy", only you see the details' : 'Friends see "Busy". Details stay on this phone')}
@@ -1169,6 +1191,7 @@ function eventDialog(ev, preset = {}) {
       if (!busyTouched) f.busy.checked = t[0] === 'allday';
     });
     f.querySelectorAll('[name=repeat]').forEach(r => r.onchange = () => show('#eru', !!f.repeat.value));
+    f.private.addEventListener('change', () => { if (others.length) show('#einv', !f.private.checked); });
     el.querySelector('[data-del]')?.addEventListener('click', async () => {
       if (!confirm(`Delete "${title}"?`)) return;
       closeDialog(); await op({ type: 'deleteEvent', memberId: m.id, eventId: ev.id });
@@ -1181,14 +1204,19 @@ function eventDialog(ev, preset = {}) {
       if (!allDay && !f.until.value && f.end.value <= f.start.value) return toast('The end time must be after the start time');
       if (f.repeat.value && f.repeatUntil.value && f.repeatUntil.value <= f.date.value) return toast('"Stop on" must be after the first day');
       const priv = f.private.checked;
+      // Keep the answers people already gave.
+      const answers = (m.events || []).find(x => x.id === ev.id)?.guests || {};
+      const picked = priv ? [] : [...f.querySelectorAll('[name=guest]:checked')].map(i => i.value);
+      const guests = Object.fromEntries(picked.map(id => [id, answers[id] || '']));
+      const fresh = picked.filter(id => !(id in answers)).map(id => others.find(o => o.id === id).name);
       // Save the real title to the account first, so the calendar shows it straight away.
       if (priv || secrets()[ev.id]) {
         try { await setSecret(ev.id, priv ? f.title.value.trim() : null); }
         catch (err) { return toast(err.message); }
       }
       closeDialog();
-      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: allDay ? '' : f.start.value, end: allDay ? '' : f.end.value, busy: f.busy.checked, private: priv, repeat: f.repeat.value, repeatUntil: f.repeat.value ? f.repeatUntil.value : '', skip: ev.skip || [] } });
-      toast(priv ? 'Saved. Friends see "Busy".' : 'Saved');
+      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: allDay ? '' : f.start.value, end: allDay ? '' : f.end.value, busy: f.busy.checked, private: priv, repeat: f.repeat.value, repeatUntil: f.repeat.value ? f.repeatUntil.value : '', skip: ev.skip || [], guests } });
+      toast(priv ? 'Saved. Friends see "Busy".' : fresh.length ? `Saved. Invited ${fresh.join(' and ')}.` : 'Saved');
     };
   });
 }
@@ -1205,10 +1233,15 @@ function itemDialog(x) {
   });
 }
 function eventDetails(m, occ) {
+  m = occ.owner ? S.group.members.find(x => x.id === occ.owner.id) || m : m;
   const mine = m.id === me()?.id;
   const ev = (m.events || []).find(e => e.id === occ.id) || occ;
   const day = occ.occ || ev.date;
   const end = ev.until ? addDays(day, span(ev)) : '';
+  const you = me();
+  const guests = guestNames(ev);
+  const myAnswer = you && you.id in (ev.guests || {}) ? ev.guests[you.id] : null;
+  const ANS = { yes: '✓ Going', no: "✕ Can't go", '': '… No answer yet' };
   const lines = [
     `${fmtDay(day)}${end ? ` to ${fmtDay(end)}` : ''} · ${evTime(ev)}`,
     repeatText(ev) && `↻ ${repeatText(ev)}`,
@@ -1216,8 +1249,16 @@ function eventDetails(m, occ) {
     ev.private && (mine ? '🔒 Private. Friends see "Busy"' : ''),
   ].filter(Boolean);
   openDialog(`${head(esc(evTitle(m, ev)))}
-    <div class="detail-lines">${lines.map(l => `<p>${esc(l)}</p>`).join('')}<p class="meta"><span class="dot" style="--c:${m.color}"></span> ${esc(m.name)}</p></div>
+    <div class="detail-lines">${lines.map(l => `<p>${esc(l)}</p>`).join('')}<p class="meta"><span class="dot" style="--c:${m.color}"></span> ${guests.length ? `Made by ${esc(m.name)}` : esc(m.name)}</p></div>
+    ${guests.length ? `<div class="field"><span class="field-label">Invited</span><div class="guests">${guests.map(g => `<div class="guest"><span class="dot" style="--c:${g.color}"></span><b>${esc(g.name)}${g.id === you?.id ? ' (you)' : ''}</b><span class="ans ${ev.guests[g.id] || 'none'}">${ANS[ev.guests[g.id] || '']}</span></div>`).join('')}</div></div>` : ''}
+    ${myAnswer !== null ? `<div class="field"><span class="field-label">Are you going?</span><div class="rsvp"><button class="btn ${myAnswer === 'yes' ? 'primary' : ''}" data-rsvp="yes" aria-pressed="${myAnswer === 'yes'}">✓ Going</button><button class="btn ${myAnswer === 'no' ? 'dark' : ''}" data-rsvp="no" aria-pressed="${myAnswer === 'no'}">Can't go</button></div></div>` : ''}
     <div class="actions" id="evact">${mine ? `<button class="btn danger" data-del>Delete</button><span class="grow"></span><button class="btn primary" data-edit>Edit</button>` : '<button class="btn" data-close>Close</button>'}</div>`, el => {
+    el.querySelectorAll('[data-rsvp]').forEach(b => b.onclick = async () => {
+      await op({ type: 'rsvp', memberId: you.id, ownerId: m.id, eventId: ev.id, answer: b.dataset.rsvp });
+      toast(b.dataset.rsvp === 'yes' ? `Going. ${m.name} can see that.` : `Told ${m.name} you can't go`);
+      const fresh = S.group.members.find(x => x.id === m.id);
+      if (fresh) eventDetails(fresh, occ);
+    });
     el.querySelector('[data-edit]')?.addEventListener('click', () => eventDialog(ev));
     el.querySelector('[data-del]')?.addEventListener('click', () => {
       const all = async () => { closeDialog(); await op({ type: 'deleteEvent', memberId: m.id, eventId: ev.id }); if (ev.private) setSecret(ev.id, null).catch(() => {}); toast('Deleted'); };
@@ -1326,7 +1367,7 @@ function daySheet(ds = S.selected) {
     <div class="field"><span class="field-label">${isShifty(m) ? 'Your shift' : 'Your day'}${rule ? ` <span class="muted">· usually ${esc(rule.name)} ${esc(hours(rule))}</span>` : ''}</span>
       ${chips}</div>
     <div class="field"><span class="field-label">Events</span>
-      <div class="list">${mine.map(ev => `<button class="item" data-ev="${ev.id}"><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${esc(evTime(ev))}${repeatText(ev) ? ' · ↻' : ''}</div></div><span class="go">›</span></button>`).join('')}</div>
+      <div class="list">${mine.map(ev => `<button class="item" data-ev="${ev.id}"><span class="badge evb" style="--c:${ev.owner.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${esc(evTime(ev))}${repeatText(ev) ? ' · ↻' : ''}${ev.owner !== m ? ` · from ${esc(ev.owner.name)}${ev.guests[m.id] === 'yes' ? ' · going' : ' · not answered'}` : guestNames(ev).length ? ` · ${guestNames(ev).length} invited` : ''}</div></div><span class="go">›</span></button>`).join('')}</div>
       <div class="row add-row"><button class="btn primary grow" data-new>+ Add event</button><button class="btn" data-hol-new>🏖️ Holiday</button></div>
       <div class="quick">${EV_QUICK.slice(0, 4).map(([e, n]) => `<button type="button" class="qchip" data-quick="${e} ${n}">${e} ${n}</button>`).join('')}</div></div>
     ${others.length ? `<div class="field"><span class="field-label">Everyone else</span><div class="others">${others.map(o => {
@@ -1669,6 +1710,7 @@ $('#app').addEventListener('click', async e => {
   if (d.mode) { S.mode = d.mode; store.set('mode:' + groupId, d.mode); S.tgScroll = null; S.listDays = 30; return render(); }
   if (d.goday) { S.selected = d.goday; S.mode = 'day'; store.set('mode:' + groupId, 'day'); return render(); }
   if (d.hit) return itemDialog(HITS[+d.hit]);
+  if (d.invite) { const [oid, eid] = d.invite.split(':'); const o = S.group.members.find(x => x.id === oid); const e = o?.events.find(x => x.id === eid); if (e) return eventDetails(o, { ...e, occ: e.date, owner: o }); }
   if (d.myhol) return holidayDialog((me()?.holidays || []).find(h => h.id === d.myhol));
   if (d.view) { setView(d.view); return render(); }
   if (d.toggle) {

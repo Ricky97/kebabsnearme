@@ -394,3 +394,15 @@ dialog .section > .item { margin-top: 6px; }
 .hint.overlap { background: #e3ecf4; font-size: 15px; line-height: 1.6; }
 .date-chip.typing input { position: static; opacity: 1; width: auto; height: auto; min-height: 40px; padding: 0 6px; border: 0; background: none; }
 .date-chip.typing input + span { display: none; }
+
+/* Event invites */
+.seg-chip .dot { width: 10px; height: 10px; margin-right: 6px; }
+.guests { display: grid; gap: 8px; }
+.guest { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+.guest b { font-weight: 500; flex: 1; }
+.guest .ans { font-size: 14px; color: var(--ink-soft); }
+.guest .ans.yes { color: var(--teal); font-weight: 500; }
+.guest .ans.no { color: var(--orange); }
+.rsvp { display: flex; gap: 10px; }
+.rsvp .btn { flex: 1; }
+.invite-hint { background: #e3ecf4; }

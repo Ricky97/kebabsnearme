@@ -281,6 +281,9 @@ function cleanEvent(e) {
     repeat: REPEATS.includes(e.repeat) ? e.repeat : '',
     repeatUntil: REPEATS.includes(e.repeat) && date(e.repeatUntil) > d ? date(e.repeatUntil) : '',
     skip: REPEATS.includes(e.repeat) && Array.isArray(e.skip) ? [...new Set(e.skip.map(date).filter(Boolean))].slice(-200) : [],
+    // People from the calendar who are invited: member id -> '' (no answer yet), 'yes' or 'no'.
+    guests: e.private || !e.guests || typeof e.guests !== 'object' ? {} : Object.fromEntries(Object.entries(e.guests)
+      .filter(([id]) => ID_RE.test(id) || /^[A-Za-z0-9]{8}$/.test(id)).slice(0, 30).map(([id, a]) => [id, ['yes', 'no'].includes(a) ? a : ''])),
   };
 }
 
@@ -397,6 +400,14 @@ function apply(g, op) {
       else if (m.events.length < 500) m.events.push(ev);
       else throw new Error('Too many events. Delete some old ones first.');
       return ev.id;
+    }
+    case 'rsvp': {
+      // A guest answers an invite. memberId is the guest, so only they (or an admin) can answer.
+      member(g, op.memberId);
+      const ev = (member(g, op.ownerId).events || []).find(e => e.id === op.eventId);
+      if (!ev || !(op.memberId in (ev.guests || {}))) throw new Error('That invite is gone');
+      ev.guests[op.memberId] = ['yes', 'no'].includes(op.answer) ? op.answer : '';
+      break;
     }
     case 'deleteEvent': {
       const m = member(g, op.memberId);
@@ -713,7 +724,7 @@ async function adminOp(op) {
 }
 
 // Calendar ops that change one member. Members linked to an account can only be changed by that person or an admin.
-const MEMBER_OPS = new Set(['updateMember', 'removeMember', 'saveShiftType', 'deleteShiftType', 'setShifts', 'saveRule', 'deleteRule', 'saveEvent', 'deleteEvent', 'savePlaces', 'saveHoliday', 'deleteHoliday']);
+const MEMBER_OPS = new Set(['updateMember', 'removeMember', 'saveShiftType', 'deleteShiftType', 'setShifts', 'saveRule', 'deleteRule', 'saveEvent', 'deleteEvent', 'savePlaces', 'saveHoliday', 'deleteHoliday', 'rsvp']);
 
 // Apply an op as user u (or null when signed out). Returns the op result plus who to link or unlink.
 function applyAs(g, op, u, admin) {
