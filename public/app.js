@@ -1048,36 +1048,66 @@ function ruleDialog(r, ctx = calendarHours()) {
 }
 
 const EV_EMOJI = ['🎂', '🍽️', '🎉', '🩺', '✈️', '🏋️', '⚽', '🎬', '💍', '📚'];
+const EV_QUICK = [['🎂', 'Birthday'], ['🍽️', 'Dinner'], ['🎉', 'Party'], ['🩺', 'Appointment'], ['✈️', 'Trip'], ['🏋️', 'Gym']];
+const TIMES = [['allday', 'All day', '', ''], ['morning', 'Morning', '09:00', '12:00'], ['afternoon', 'Afternoon', '13:00', '17:00'], ['evening', 'Evening', '18:00', '21:00'], ['custom', 'Set time', '', '']];
+const timeKey = ev => (!ev.start ? 'allday' : (TIMES.find(t => t[2] === ev.start && t[3] === ev.end) || ['custom'])[0]);
+const chipRow = (name, opts, cur, label) => `<div class="seg" role="radiogroup" aria-label="${label}">${opts.map(([k, n]) => `<label class="seg-chip"><input type="radio" name="${name}" value="${k}" ${k === cur ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>`;
+const switchRow = (name, on, title, sub) => `<label class="switch"><span class="grow"><b>${title}</b><small>${sub}</small></span><input type="checkbox" role="switch" name="${name}" ${on ? 'checked' : ''}><i></i></label>`;
+
 function eventDialog(ev, preset = {}) {
   const m = me();
   const isNew = !ev;
-  ev = ev || { id: rid(), title: '', date: S.selected, until: '', start: '18:00', end: '20:00', busy: false, private: false, repeat: '', repeatUntil: '', ...preset };
+  ev = ev || { id: rid(), title: '', date: S.selected, until: '', start: '', end: '', busy: false, private: false, repeat: '', repeatUntil: '', ...preset };
   const title = isNew ? '' : evTitle(m, ev);
+  const tk = timeKey(ev);
   openDialog(`${head(isNew ? 'New event' : 'Edit event')}
-    <form id="ef">
-      <label for="et">What's on?</label><input id="et" name="title" value="${esc(title)}" maxlength="60" placeholder="e.g. Sam's birthday" required>
-      <div class="emoji-row"><span>add</span>${EV_EMOJI.map(e => `<button type="button" data-ev-emoji="${e}" aria-label="Add ${e}">${e}</button>`).join('')}</div>
-      <div class="row"><div class="grow"><label for="ed">Date</label><input id="ed" type="date" name="date" value="${ev.date}" required></div>
-        <div class="grow"><label for="eu">Ends (if longer)</label><input id="eu" type="date" name="until" value="${ev.until}"></div></div>
-      <div class="row" id="etimes" ${ev.start || isNew ? '' : 'hidden'}><div class="grow"><label for="es">Starts</label><input id="es" type="time" name="start" value="${ev.start || '18:00'}"></div><div class="grow"><label for="ee">Ends</label><input id="ee" type="time" name="end" value="${ev.end || '20:00'}"></div></div>
-      <label class="check"><input type="checkbox" name="allday" ${ev.start || isNew ? '' : 'checked'}> All day</label>
-      <div class="row"><div class="grow"><label for="er">Repeats</label><select id="er" name="repeat"><option value="">Doesn't repeat</option>${Object.entries(REPEAT_TEXT).map(([k, v]) => `<option value="${k}" ${ev.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-        <div class="grow" id="eru" ${ev.repeat ? '' : 'hidden'}><label for="eru1">Stop on (optional)</label><input id="eru1" type="date" name="repeatUntil" value="${ev.repeatUntil || ''}"></div></div>
-      <label class="check"><input type="checkbox" name="busy" ${ev.busy ? 'checked' : ''}> I'm not free then</label>
-      <label class="check"><input type="checkbox" name="private" ${ev.private ? 'checked' : ''}> Keep it private (friends see "Busy")</label>
-      <p class="field-hint" id="privnote" ${ev.private ? '' : 'hidden'}>${U ? 'Only you can see the details, on any phone you sign in on.' : 'The details stay on this phone only.'}</p>
-      <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
+    <form id="ef" class="evform">
+      <input class="ev-title" name="title" value="${esc(title)}" maxlength="60" placeholder="What's on?" aria-label="What's on?" required ${isNew ? 'autofocus' : ''}>
+      <div class="quick" id="equick" ${title ? 'hidden' : ''}>${EV_QUICK.map(([e, n]) => `<button type="button" class="qchip" data-quick="${e} ${n}">${e} ${n}</button>`).join('')}</div>
+      <div class="emoji-row" id="eemoji" ${title ? '' : 'hidden'}><span>add</span>${EV_EMOJI.map(e => `<button type="button" data-ev-emoji="${e}" aria-label="Add ${e}">${e}</button>`).join('')}</div>
+
+      <div class="field"><span class="field-label">Day</span>
+        <div class="when-row"><label class="date-chip"><input type="date" name="date" value="${ev.date}" required aria-label="Day"><span id="edate">${esc(fmtDay(ev.date))}</span></label>
+          <button type="button" class="link-btn" id="emulti" ${ev.until ? 'hidden' : ''}>+ More than one day</button>
+          <label class="date-chip" id="euntil" ${ev.until ? '' : 'hidden'}><span class="to">to</span><input type="date" name="until" value="${ev.until}" aria-label="Last day"><span id="euntilt">${ev.until ? esc(fmtDay(ev.until)) : 'Pick last day'}</span></label></div></div>
+
+      <div class="field"><span class="field-label">Time</span>
+        ${chipRow('when', TIMES.map(t => [t[0], t[1]]), tk, 'Time')}
+        <div class="row times" id="etimes" ${tk === 'allday' ? 'hidden' : ''}><input type="time" name="start" value="${ev.start || '18:00'}" aria-label="Starts"><span class="dash">to</span><input type="time" name="end" value="${ev.end || '20:00'}" aria-label="Ends"></div></div>
+
+      <div class="field"><span class="field-label">Repeat</span>
+        ${chipRow('repeat', [['', 'Never'], ['weekly', 'Weekly'], ['fortnightly', 'Fortnightly'], ['monthly', 'Monthly'], ['yearly', 'Yearly'], ['daily', 'Daily']], ev.repeat || '', 'Repeat')}
+        <div id="eru" ${ev.repeat ? '' : 'hidden'}><label class="date-chip small-chip"><span class="to">Stop on</span><input type="date" name="repeatUntil" value="${ev.repeatUntil || ''}" aria-label="Stop on"><span id="erut">${ev.repeatUntil ? esc(fmtDay(ev.repeatUntil)) : 'Never stops'}</span></label></div></div>
+
+      <div class="switches">
+        ${switchRow('busy', ev.busy, "I'm not free", 'Shows you as busy to friends')}
+        ${switchRow('private', ev.private, 'Private', U ? 'Friends see "Busy", only you see the details' : 'Friends see "Busy". Details stay on this phone')}
+      </div>
+      <div class="actions sticky">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn quiet" data-close>Cancel</button><button class="btn primary">Save</button></div>
     </form>`, el => {
     const f = el.querySelector('#ef');
+    const show = (id, on) => { el.querySelector(id).hidden = !on; };
     let busyTouched = !isNew;
     f.busy.onchange = () => { busyTouched = true; };
-    f.allday.onchange = () => { el.querySelector('#etimes').hidden = f.allday.checked; if (!busyTouched) f.busy.checked = f.allday.checked; };
-    f.private.onchange = () => { el.querySelector('#privnote').hidden = !f.private.checked; };
-    f.repeat.onchange = () => { el.querySelector('#eru').hidden = !f.repeat.value; };
+    const syncTitle = () => { const has = !!f.title.value.trim(); show('#equick', !has); show('#eemoji', has); };
+    f.title.oninput = syncTitle;
+    el.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => { f.title.value = b.dataset.quick; syncTitle(); f.title.focus(); });
     el.querySelectorAll('[data-ev-emoji]').forEach(b => b.onclick = () => {
       const rest = f.title.value.replace(new RegExp('^(' + EV_EMOJI.join('|') + ')\\s*'), '');
       f.title.value = `${b.dataset.evEmoji} ${rest}`; f.title.focus();
     });
+    const dateLabel = (input, out, empty) => { input.onchange = () => { el.querySelector(out).textContent = input.value ? fmtDay(input.value) : empty; }; };
+    dateLabel(f.date, '#edate', '');
+    dateLabel(f.until, '#euntilt', 'Pick last day');
+    dateLabel(f.repeatUntil, '#erut', 'Never stops');
+    el.querySelector('#emulti').onclick = () => { show('#emulti', false); show('#euntil', true); f.until.value = addDays(f.date.value, 1); f.until.onchange(); f.until.showPicker?.(); };
+    f.querySelectorAll('[name=when]').forEach(r => r.onchange = () => {
+      const t = TIMES.find(x => x[0] === f.when.value);
+      show('#etimes', t[0] !== 'allday');
+      if (t[2]) { f.start.value = t[2]; f.end.value = t[3]; }
+      if (!busyTouched) f.busy.checked = t[0] === 'allday';
+    });
+    f.querySelectorAll('[name=repeat]').forEach(r => r.onchange = () => show('#eru', !!f.repeat.value));
     el.querySelector('[data-del]')?.addEventListener('click', async () => {
       if (!confirm(`Delete "${title}"?`)) return;
       closeDialog(); await op({ type: 'deleteEvent', memberId: m.id, eventId: ev.id });
@@ -1085,8 +1115,10 @@ function eventDialog(ev, preset = {}) {
     });
     f.onsubmit = async e => {
       e.preventDefault();
-      if (f.until.value && f.until.value < f.date.value) return toast('The end date must be after the start date');
-      if (f.repeat.value && f.repeatUntil.value && f.repeatUntil.value <= f.date.value) return toast('"Stop on" must be after the first date');
+      const allDay = f.when.value === 'allday';
+      if (f.until.value && f.until.value < f.date.value) return toast('The last day must be after the first day');
+      if (!allDay && !f.until.value && f.end.value <= f.start.value) return toast('The end time must be after the start time');
+      if (f.repeat.value && f.repeatUntil.value && f.repeatUntil.value <= f.date.value) return toast('"Stop on" must be after the first day');
       const priv = f.private.checked;
       // Save the real title to the account first, so the calendar shows it straight away.
       if (priv || secrets()[ev.id]) {
@@ -1094,7 +1126,7 @@ function eventDialog(ev, preset = {}) {
         catch (err) { return toast(err.message); }
       }
       closeDialog();
-      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, busy: f.busy.checked, private: priv, repeat: f.repeat.value, repeatUntil: f.repeat.value ? f.repeatUntil.value : '', skip: ev.skip || [] } });
+      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: allDay ? '' : f.start.value, end: allDay ? '' : f.end.value, busy: f.busy.checked, private: priv, repeat: f.repeat.value, repeatUntil: f.repeat.value ? f.repeatUntil.value : '', skip: ev.skip || [] } });
       toast(priv ? 'Saved. Friends see "Busy".' : 'Saved');
     };
   });
@@ -1108,7 +1140,7 @@ function itemDialog(x) {
   openDialog(`${head(esc(x.title))}
     <div class="detail"><span class="badge ${x.off ? 'offday' : ''}" style="${ink(x.color)}">${esc(x.code)}</span><div><div class="name">${esc(when)}</div><div class="meta"><span class="dot" style="--c:${x.m.color}"></span> ${esc(x.m.name)}${x.type === 'rule' ? ' · regular hours' : ''}${x.off ? ' · day off' : ''}</div></div></div>
     <div class="actions">${mine ? `<button class="btn primary" data-change>Change this day</button>` : '<button class="btn" data-close>Close</button>'}</div>`, el => {
-    el.querySelector('[data-change]')?.addEventListener('click', () => pickDialog(x.ds));
+    el.querySelector('[data-change]')?.addEventListener('click', () => daySheet(x.ds));
   });
 }
 function eventDetails(m, occ) {
@@ -1139,17 +1171,170 @@ function eventDetails(m, occ) {
     });
   });
 }
-function addSheet(preset = {}) {
-  const ds = preset.date || S.selected;
-  openDialog(`${head(`Add to ${esc(fmtDay(ds))}`)}
-    <div class="list">
-      <button class="item" data-add="event"><span class="badge evb" style="--c:${me().color}">＋</span><div class="grow"><div class="name">Event</div><div class="meta">Dinner, birthday, appointment, trip</div></div><span class="go">›</span></button>
-      <button class="item" data-add="shift"><span class="badge" style="${ink(me().shiftTypes[0]?.color || '#2e4a6b')}">${esc(me().shiftTypes[0]?.code || 'D')}</span><div class="grow"><div class="name">${isShifty(me()) ? 'Shift or day off' : 'Leave or a change'}</div><div class="meta">Just this day</div></div><span class="go">›</span></button>
-      <button class="item" data-add="paint"><span class="badge offday" style="--c:var(--ink)">▦</span><div class="grow"><div class="name">${isShifty(me()) ? 'Lots of shifts' : 'Lots of days'}</div><div class="meta">Tap or drag across the month</div></div><span class="go">›</span></button>
-    </div>`, el => {
-    el.querySelector('[data-add=event]').onclick = () => eventDialog(null, { ...preset, date: ds });
-    el.querySelector('[data-add=shift]').onclick = () => pickDialog(ds);
-    el.querySelector('[data-add=paint]').onclick = () => { closeDialog(); S.selected = ds; startPaint(); render(); scrollTo(0, 0); };
+// Tap a day (or +): see that day, set your shift in one tap, or add an event.
+function daySheet(ds = S.selected) {
+  const m = me(); if (!m) return;
+  S.selected = ds;
+  const d = parse(ds);
+  const away = diffDays(today(), ds);
+  const when = away === 0 ? 'Today' : away === 1 ? 'Tomorrow' : away === -1 ? 'Yesterday' : '';
+  const cur = m.shifts[ds] || '';
+  const rule = !cur && entries(m, ds).find(e => e.kind === 'rule');
+  const mine = eventsOn(m, ds);
+  const others = S.view === 'all' ? S.group.members.filter(o => o.id !== m.id && !S.hidden.has(o.id)) : [];
+  openDialog(`<div class="dlg-head"><div class="grow"><h2>${esc(d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>${when ? `<span class="muted small">${when}</span>` : ''}</div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
+    <div class="field"><span class="field-label">${isShifty(m) ? 'Your shift' : 'Your day'}${rule ? ` <span class="muted">· usually ${esc(rule.name)} ${esc(hours(rule))}</span>` : ''}</span>
+      <div class="shift-chips">${m.shiftTypes.map(t => `<button class="schip ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-set="${t.id}" aria-pressed="${cur === t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('')}
+        <button class="schip none" data-set="" aria-pressed="${!cur}"><b>–</b><span>${m.recurring.length ? 'Usual' : 'None'}</span></button></div></div>
+    <div class="field"><span class="field-label">Events</span>
+      <div class="list">${mine.map(ev => `<button class="item" data-ev="${ev.id}"><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${esc(evTime(ev))}${repeatText(ev) ? ' · ↻' : ''}</div></div><span class="go">›</span></button>`).join('')}</div>
+      <button class="btn primary block add-ev" data-new>+ Add event</button>
+      <div class="quick">${EV_QUICK.slice(0, 4).map(([e, n]) => `<button type="button" class="qchip" data-quick="${e} ${n}">${e} ${n}</button>`).join('')}</div></div>
+    ${others.length ? `<div class="field"><span class="field-label">Everyone else</span><div class="others">${others.map(o => {
+      const es = entries(o, ds), evs = eventsOn(o, ds);
+      const what = [...es.map(e => e.name + (e.start ? ` ${hours(e)}` : '')), ...evs.map(ev => evTitle(o, ev))].join(', ');
+      return `<div class="other"><span class="dot" style="--c:${o.color}"></span><b>${esc(o.name)}</b><span class="muted">${esc(what || (isFree(o, ds) ? 'Free' : 'Not working'))}</span></div>`;
+    }).join('')}</div></div>` : ''}
+    <div class="sheet-more"><button class="link-btn" data-paint-many>${isShifty(m) ? 'Mark lots of shifts' : 'Mark lots of days'}</button><button class="link-btn" data-import>Import from screenshot</button></div>`, el => {
+    el.querySelectorAll('[data-set]').forEach(b => b.onclick = async () => {
+      const typeId = b.dataset.set || null;
+      el.querySelectorAll('[data-set]').forEach(x => x.setAttribute('aria-pressed', x === b));
+      await op({ type: 'setShifts', memberId: m.id, dates: [ds], typeId });
+      if (dlg.open && me()) daySheet(ds);
+    });
+    el.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => eventDetails(m, mine.find(x => x.id === b.dataset.ev)));
+    el.querySelector('[data-new]').onclick = () => eventDialog(null, { date: ds });
+    el.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => eventDialog(null, { date: ds, title: b.dataset.quick, start: '', end: '' }));
+    el.querySelector('[data-paint-many]').onclick = () => { closeDialog(); startPaint(); render(); scrollTo(0, 0); };
+    el.querySelector('[data-import]').onclick = () => importDialog();
+  });
+}
+const addSheet = preset => (preset?.start ? eventDialog(null, preset) : daySheet(preset?.date));
+
+// ---------- import shifts from a screenshot ----------
+// Shrink the picture in the browser first: faster upload, and well inside the size limit.
+function shrink(file, max = 2000) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', 0.88));
+    };
+    img.onerror = () => reject(new Error("That file isn't a picture we can read"));
+    img.src = URL.createObjectURL(file);
+  });
+}
+const ICON_CODE = [[/sun/i, ['☀️', '🌅', '🌤️', '🌞']], [/moon|night/i, ['🌙', '🌛', '🌜']], [/star/i, ['⭐', '🌟', '✨']], [/heart/i, ['❤️', '🧡', '💜']], [/plane/i, ['✈️']], [/umbrella|beach/i, ['🏖️', '⛱️']], [/house|home/i, ['🏠', '🏡']]];
+function guessType(label, types) {
+  const l = label.toLowerCase().trim();
+  return types.find(t => t.code.toLowerCase() === l) || types.find(t => t.name.toLowerCase() === l)
+    || types.find(t => l.length > 2 && (t.name.toLowerCase().startsWith(l) || l.includes(t.name.toLowerCase())))
+    || (/moon/.test(l) ? types.find(t => /night/i.test(t.name)) : null);
+}
+function newTypeFor(label, color, used) {
+  const icon = ICON_CODE.find(([re]) => re.test(label));
+  const code = icon ? icon[1].find(c => !used.has(c)) || icon[1][0] : chars(label.toUpperCase(), 3);
+  used.add(code);
+  const isCode = /^[A-Z0-9]{1,4}$/.test(label);
+  return { id: rid(), code, name: isCode ? label.toUpperCase() : label[0].toUpperCase() + label.slice(1), start: '', end: '', color, off: false };
+}
+
+function importDialog() {
+  const m = me(); if (!m) return;
+  if (!U) {
+    return openDialog(`${head('Import shifts')}<p>Make an account first, then you can import shifts from a screenshot of your roster.</p>
+      <div class="actions"><button class="btn" data-close>Not now</button><button class="btn primary" data-mk>Make my account</button></div>`, el => {
+      el.querySelector('[data-mk]').onclick = () => { closeDialog(); startWizard(store.get('profile', null) || profileFrom(m)); };
+    });
+  }
+  openDialog(`${head('Import shifts')}
+    <p>Take a screenshot of your roster app, one month per picture. We'll read it and fill in your shifts. You check it before anything is saved.</p>
+    <label class="drop" for="imf"><input id="imf" type="file" accept="image/*" multiple><b>Choose screenshots</b><small>PNG or JPG. Up to 4 at once.</small></label>`, el => {
+    el.querySelector('#imf').onchange = e => { const files = [...e.target.files].slice(0, 4); if (files.length) scanFiles(files); };
+  });
+}
+
+async function scanFiles(files) {
+  openDialog(`${head('Import shifts')}<div class="scanning"><div class="spinner"></div><p><b>Reading your roster…</b></p><p class="muted small" id="scanmsg">This takes about 20 seconds${files.length > 1 ? ` a picture (1 of ${files.length})` : ''}.</p></div>`);
+  const all = new Map(); const notes = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const msg = $('#scanmsg'); if (msg && files.length > 1) msg.textContent = `This takes about 20 seconds a picture (${i + 1} of ${files.length}).`;
+      const image = await shrink(files[i]);
+      const out = await api('/import', { image, types: me().shiftTypes.map(t => ({ code: t.code, name: t.name })) });
+      for (const e of out.entries) all.set(e.date, e);
+      if (out.note) notes.push(out.note);
+      if (!dlg.open) return; // closed while scanning
+    }
+  } catch (e) {
+    return openDialog(`${head('Import shifts')}<p>${esc(e.message)}</p><div class="actions"><button class="btn" data-close>Close</button><button class="btn primary" data-again>Try again</button></div>`, el => {
+      el.querySelector('[data-again]').onclick = importDialog;
+    });
+  }
+  reviewImport([...all.values()].sort((a, b) => a.date.localeCompare(b.date)), notes);
+}
+
+function reviewImport(found, notes) {
+  const m = me();
+  if (!found.length) {
+    return openDialog(`${head('Import shifts')}<p>We couldn't find any shifts in that picture.${notes[0] ? ` ${esc(notes[0])}` : ''}</p><div class="actions"><button class="btn" data-close>Close</button><button class="btn primary" data-again>Try another</button></div>`, el => {
+      el.querySelector('[data-again]').onclick = importDialog;
+    });
+  }
+  // One row per distinct label, matched to a shift you already have where we can.
+  const groups = [];
+  for (const e of found) {
+    let g = groups.find(x => x.label.toLowerCase() === e.label.toLowerCase());
+    if (!g) groups.push(g = { label: e.label, color: e.color, dates: [] });
+    g.dates.push(e.date);
+  }
+  const used = new Set(m.shiftTypes.map(t => t.code));
+  for (const g of groups) { const t = guessType(g.label, m.shiftTypes); g.pick = t ? t.id : 'new'; g.make = newTypeFor(g.label, g.color, used); }
+  const months = [...new Set(found.map(e => e.date.slice(0, 7)))].map(k => { const [y, mo] = k.split('-'); return `${MONTHS[mo - 1]} ${y}`; });
+  const clash = found.filter(e => m.shifts[e.date]).length;
+
+  const rowHtml = (g, i) => `<div class="imp-row" data-i="${i}">
+      <div class="imp-top"><span class="swatch" style="--c:${g.color}"></span><div class="grow"><b>${esc(g.label)}</b><small>${g.dates.length} ${g.dates.length === 1 ? 'day' : 'days'}</small></div>
+        <select data-pick aria-label="What is ${esc(g.label)}?">${m.shiftTypes.map(t => `<option value="${t.id}" ${g.pick === t.id ? 'selected' : ''}>${esc(t.code)} ${esc(t.name)}</option>`).join('')}<option value="new" ${g.pick === 'new' ? 'selected' : ''}>New shift…</option><option value="skip" ${g.pick === 'skip' ? 'selected' : ''}>Skip these</option></select></div>
+      <div class="imp-new" ${g.pick === 'new' ? '' : 'hidden'}><input name="code" value="${esc(g.make.code)}" aria-label="Shows as" class="code-in"><input name="name" value="${esc(g.make.name)}" aria-label="Name" maxlength="30" class="grow"></div>
+    </div>`;
+  openDialog(`${head('Check your shifts')}
+    <p>Found <b>${found.length} ${found.length === 1 ? 'shift' : 'shifts'}</b> in ${esc(months.join(', '))}. Tell us what each one is.</p>
+    <div class="imp-list">${groups.map(rowHtml).join('')}</div>
+    <div class="imp-preview">${found.slice(0, 62).map(e => `<span title="${esc(e.label)}"><small>${parse(e.date).getDate()}</small><i style="--c:${e.color}"></i></span>`).join('')}</div>
+    ${clash ? `<p class="field-hint">${clash} of these days already have a shift. They'll be replaced.</p>` : ''}
+    <div class="actions sticky"><button class="btn quiet" data-close>Cancel</button><span class="grow"></span><button class="btn primary" data-go>Add ${found.length} shifts</button></div>`, el => {
+    const count = () => groups.reduce((n, g) => n + (g.pick === 'skip' ? 0 : g.dates.length), 0);
+    const sync = () => { const n = count(); const b = el.querySelector('[data-go]'); b.textContent = n ? `Add ${n} shifts` : 'Nothing to add'; b.disabled = !n; };
+    el.querySelectorAll('.imp-row').forEach(row => {
+      const g = groups[+row.dataset.i];
+      row.querySelector('[data-pick]').onchange = e => { g.pick = e.target.value; row.querySelector('.imp-new').hidden = g.pick !== 'new'; sync(); };
+      row.querySelector('[name=code]').oninput = e => { e.target.value = chars(e.target.value, 3); };
+    });
+    el.querySelector('[data-go]').onclick = async e => {
+      const news = groups.filter(g => g.pick === 'new');
+      if (m.shiftTypes.length + news.length > 12) return toast('You can have up to 12 shifts. Match some to ones you have.');
+      e.target.disabled = true; e.target.textContent = 'Saving…';
+      for (const g of news) {
+        const row = el.querySelector(`.imp-row[data-i="${groups.indexOf(g)}"]`);
+        const t = { ...g.make, code: row.querySelector('[name=code]').value.trim() || g.make.code, name: row.querySelector('[name=name]').value.trim() || g.make.name };
+        await op({ type: 'saveShiftType', memberId: m.id, shiftType: t });
+        g.pick = t.id;
+      }
+      let n = 0;
+      for (const g of groups) if (g.pick !== 'skip' && me().shiftTypes.some(t => t.id === g.pick)) {
+        await op({ type: 'setShifts', memberId: m.id, dates: g.dates, typeId: g.pick }); n += g.dates.length;
+      }
+      closeDialog();
+      const [y, mo] = found[0].date.split('-').map(Number);
+      S.year = y; S.month = mo - 1; S.selected = found[0].date; S.mode = 'month'; setView('me');
+      render(); scrollTo(0, 0);
+      toast(`Added ${n} shifts`);
+    };
   });
 }
 
@@ -1342,7 +1527,8 @@ $('#app').addEventListener('click', async e => {
     const [y, mo] = d.day.split('-').map(Number);
     if (mo - 1 !== S.month) { S.year = y; S.month = mo - 1; }
     render();
-    // Bring the day's details into view if they're hidden below the grid or the bottom bar.
+    if (me()) return daySheet(d.day);
+    // Just looking: bring the day's details into view if they're hidden below the grid or the bottom bar.
     const top = $('#day')?.getBoundingClientRect().top;
     const room = innerHeight - ($('.bar')?.offsetHeight || 0);
     if (top > room - 140) scrollBy({ top: top - room + 260, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -1372,7 +1558,7 @@ $('#app').addEventListener('click', async e => {
     if (d.wiz === 'join') { t.disabled = true; return joinGroup(groupId); }
   }
   if (d.rm !== undefined && S.wiz) { readStep(); S.wiz.draft.shiftTypes.splice(+d.rm, 1); return render(); }
-  if ('pick' in d) return pickDialog(S.selected);
+  if ('pick' in d) return daySheet(S.selected);
   switch (d.act) {
     case 'start': return startWizard();
     case 'migrate': return startWizard(store.get('profile', null) || (me() ? profileFrom(me()) : null));
@@ -1387,7 +1573,7 @@ $('#app').addEventListener('click', async e => {
     case 'unpeek': S.peek = false; return render();
     case 'prev': return step(-1);
     case 'next': return step(1);
-    case 'add': return addSheet();
+    case 'add': return daySheet();
     case 'more': S.listDays += 30; return render();
     case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); S.tgScroll = null; return render();
     case 'edit': startPaint(); render(); return scrollTo(0, 0);

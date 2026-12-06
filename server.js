@@ -434,6 +434,84 @@ async function removeUser(u) {
   await storage.deleteUser(u.id);
 }
 
+// ---------- Roster import: read a screenshot with Claude ----------
+let anthropic;
+const importUse = new Map(); // userId -> [timestamps]
+const ROSTER_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['entries', 'note'],
+  properties: {
+    note: { type: 'string', description: 'Empty, or one short sentence if the picture is not a roster or is hard to read.' },
+    entries: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['date', 'label', 'color'],
+        properties: {
+          date: { type: 'string', description: 'YYYY-MM-DD' },
+          label: { type: 'string', description: 'The text code shown, or a 1 to 3 word description of the icon, like "orange sun"' },
+          color: { type: 'string', description: 'Main colour of the marker as #rrggbb' },
+        },
+      },
+    },
+  },
+};
+
+async function readRoster(u, body) {
+  if (!process.env.ANTHROPIC_API_KEY) throw fail(503, 'Screenshot import is not set up yet. Ask the admin to add an ANTHROPIC_API_KEY.');
+  const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.image || ''));
+  if (!m) throw fail(400, 'That file did not look like a picture');
+  const now = Date.now();
+  const recent = (importUse.get(u.id) || []).filter(t => now - t < 3600_000);
+  if (recent.length >= 30) throw fail(429, 'That is a lot of imports. Try again in an hour.');
+  importUse.set(u.id, [...recent, now]);
+
+  const types = (Array.isArray(body.types) ? body.types : []).slice(0, 30)
+    .map(t => `- ${str(t.code, 8)} = ${str(t.name, 30)}`).join('\n');
+  const today = new Date().toISOString().slice(0, 10);
+  const prompt = `This is a screenshot of someone's work roster calendar. Today is ${today}.
+
+List every day in the main month shown that has a shift marker on it.
+- Use the month and year from the screenshot's header. If no year is shown, use the next time that month comes around (or this month).
+- Skip faded days that belong to the month before or after.
+- Skip days with no marker. If a day has two markers, give the main (largest) one.
+- label: if the day shows a text code (like PDL, EVE, DAY), give that code exactly. If it shows an icon, describe it in 1 to 3 words with its colour, like "yellow sun", "orange sun", "moon", "green star". Use the same wording every time the same icon appears.
+- color: the main colour of that marker.
+${types ? `\nThis person's shift codes, in case the roster uses the same ones:\n${types}\n` : ''}
+If this is not a roster, return no entries and say why in note.`;
+
+  anthropic ||= new (require('@anthropic-ai/sdk'))();
+  let r;
+  try {
+    r = await anthropic.beta.messages.create({
+      model: 'claude-opus-5-5',
+      max_tokens: 16000,
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: ROSTER_SCHEMA } },
+      messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } },
+        { type: 'text', text: prompt },
+      ] }],
+    });
+  } catch (e) {
+    console.error('import', e.status, e.message);
+    throw fail(502, e.status === 429 ? 'The scanner is busy. Try again in a minute.' : 'Could not read that picture. Try again.');
+  }
+  if (r.stop_reason === 'refusal') throw fail(422, 'Could not read that picture.');
+  const text = r.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  let out;
+  try { out = JSON.parse(text); } catch { throw fail(502, 'Could not read that picture. Try again.'); }
+  const seen = new Set();
+  const entries = (Array.isArray(out.entries) ? out.entries : [])
+    .map(e => ({ date: date(e.date), label: str(e.label, 30), color: /^#[0-9a-f]{6}$/i.test(e.color) ? e.color.toLowerCase() : '#8a7f72' }))
+    .filter(e => e.date && e.label && !seen.has(e.date) && seen.add(e.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { entries, note: str(out.note, 200) };
+}
+
 async function accountRoute(req, route, body) {
   switch (route) {
     case 'POST auth/register': {
@@ -602,10 +680,10 @@ function send(res, code, body, type = 'application/json') {
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
-function readBody(req) {
+function readBody(req, max = 100_000) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', c => { data += c; if (data.length > 100_000) { reject(new Error('Too large')); req.destroy(); } });
+    req.on('data', c => { data += c; if (data.length > max) { reject(new Error('Too large')); req.destroy(); } });
     req.on('end', () => { try { const v = data ? JSON.parse(data) : {}; resolve(v && typeof v === 'object' ? v : {}); } catch { reject(new Error('Bad JSON')); } });
   });
 }
@@ -631,6 +709,12 @@ async function handler(req, res) {
       const body = req.method === 'POST' ? await readBody(req) : {};
       const out = await accountRoute(req, req.method + ' ' + parts.slice(1).join('/'), body);
       return out ? send(res, ...out) : send(res, 404, { error: 'Not found' });
+    }
+
+    // POST /api/import  -> read a roster screenshot (signed in)
+    if (req.method === 'POST' && parts[1] === 'import' && parts.length === 2) {
+      const u = await needUser(req);
+      return send(res, 200, await readRoster(u, await readBody(req, 4_000_000)));
     }
 
     // POST /api/g  -> create calendar
