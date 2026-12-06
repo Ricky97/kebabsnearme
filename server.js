@@ -20,7 +20,10 @@ function newId(len = 10) {
 }
 
 const DB_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL;
-const storage = DB_URL ? postgresStorage(DB_URL) : fileStorage(DATA_DIR);
+const storage = DB_URL ? postgresStorage(DB_URL)
+  : process.env.VERCEL ? { get: noDb, create: noDb, update: noDb } // Vercel has no lasting disk
+  : fileStorage(DATA_DIR);
+async function noDb() { throw new Error('No database connected yet. Set DATABASE_URL.'); }
 
 function fileStorage(dir) {
   fs.mkdirSync(dir, { recursive: true });
