@@ -19,7 +19,7 @@ function newId(len = 10) {
   return Array.from(bytes, b => chars[b % chars.length]).join('');
 }
 
-const DB_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+const DB_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_PRISMA_URL;
 const storage = DB_URL ? postgresStorage(DB_URL) : fileStorage(DATA_DIR);
 
 function fileStorage(dir) {
@@ -35,7 +35,10 @@ function fileStorage(dir) {
 
 function postgresStorage(url) {
   const { Pool } = require('pg');
-  const pool = new Pool({ connectionString: url, max: 3, ssl: /localhost|127\.0\.0\.1/.test(url) ? false : { rejectUnauthorized: false } });
+  // Hosted databases (Supabase, Neon) need SSL. Drop sslmode from the URL so our ssl setting applies.
+  const local = /localhost|127\.0\.0\.1/.test(url);
+  const clean = url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, '');
+  const pool = new Pool({ connectionString: clean, max: 3, ssl: local ? false : { rejectUnauthorized: false } });
   let ready;
   const init = () => ready ||= pool.query('CREATE TABLE IF NOT EXISTS calendars (id text PRIMARY KEY, doc jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
   return {
