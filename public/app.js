@@ -1514,13 +1514,13 @@ function accountDialog(open = '') {
       <label for="an">Name</label><input id="an" name="name" value="${esc(u.name)}" maxlength="24" required>
       <label>Colour</label>${colorPicker('color', u.color)}
       <p class="field-hint">Changes in all your calendars.</p>
-      ${inCal ? '' : `<label>How do you work?</label>
-      <div class="choice">${KINDS.map(([v, t, s]) => `<label><input type="radio" name="kind" value="${v}" ${u.kind === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>`}
+      <label>How do you work?</label>
+      <div class="choice">${KINDS.map(([v, t, s]) => `<label><input type="radio" name="kind" value="${v}" ${u.kind === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>
       <div class="actions"><button class="btn primary small">Save</button></div>
     </form>
 
     ${inCal ? '' : `<div class="section"><h3>${u.kind === 'shift' ? 'My shifts' : 'My working hours'}</h3>
-      <p>Copied into each new calendar you join. To change a calendar you're in, open it and tap your name.</p>
+      <p>The same in every calendar you're in.</p>
       ${hoursList}
     </div>`}
 

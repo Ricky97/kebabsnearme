@@ -620,9 +620,16 @@ async function accountRoute(req, route, body) {
         if (count > 3000) throw fail(400, 'Too many private events saved');
       }
       const nu = await storage.patchUser(u.id, set, secrets);
-      // Keep their name and colour in sync on every calendar they've joined.
-      if ((set.name && set.name !== u.name) || (set.color && set.color !== u.color)) {
-        await eachCalendar(nu, g => { for (const m of g.members) if (m.userId === u.id) { m.name = nu.name; m.color = nu.color; } });
+      // Your profile and hours are the same in every calendar you've joined, so copy changes to each one.
+      const keys = ['name', 'color', 'kind', 'shiftTypes', 'recurring', 'places', 'holidays'].filter(k => k in set && JSON.stringify(set[k]) !== JSON.stringify(u[k]));
+      if (keys.length) {
+        await eachCalendar(nu, g => {
+          for (const m of g.members) if (m.userId === u.id) {
+            for (const k of keys) m[k] = structuredClone(nu[k]);
+            // Days marked with a shift that no longer exists are cleared.
+            if (keys.includes('shiftTypes')) for (const d in m.shifts) putShifts(m, d, shiftIds(m, d));
+          }
+        });
       }
       return [200, { user: await publicUser(nu) }];
     }
