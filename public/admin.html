@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2e9d8">
+  <meta name="robots" content="noindex">
+  <title>Admin · Shift Calendar</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Jost:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    #app { padding-bottom: 60px; }
+    @media (min-width: 900px) { #app { max-width: 860px; } }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
+    .stats .card { margin: 0; text-align: center; padding: 14px 10px; }
+    .stats b { display: block; font-size: 36px; font-weight: 600; line-height: 1.1; }
+    .stats span { color: var(--ink-soft); font-size: 15px; }
+    .search { margin-bottom: 14px; }
+    .entry { padding: 16px; }
+    .entry h2 { font-size: 20px; overflow-wrap: anywhere; }
+    .entry .sub { color: var(--ink-soft); font-size: 15px; overflow-wrap: anywhere; }
+    .entry .head { display: flex; gap: 10px; align-items: flex-start; }
+    .entry .head .dot { margin-top: 6px; width: 14px; height: 14px; }
+    .tag { display: inline-block; font-size: 12px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--ink); color: var(--paper); vertical-align: 3px; margin-left: 4px; }
+    .tag.soft { background: var(--paper-2); color: var(--ink-soft); text-transform: none; letter-spacing: 0; font-size: 13px; vertical-align: 1px; }
+    .links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .links a { font-size: 15px; padding: 4px 12px; border-radius: 999px; background: #fff; border: 1px solid var(--line); text-decoration: none; }
+    .links a:hover { border-color: var(--orange); }
+    .row-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .row-btns .btn.danger { margin-left: auto; }
+    .members { list-style: none; padding: 0; margin-top: 10px; border-top: 1px solid var(--line); }
+    .members li { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+    .members li .grow { overflow-wrap: anywhere; }
+    .members + .row-btns { border-top: 0; margin-top: 6px; }
+    .nw { white-space: nowrap; }
+    .big-code { font: 500 44px/1.1 var(--mono); letter-spacing: .12em; text-align: center; padding: 18px 8px; margin: 14px 0 8px; background: #fff; border: 1.5px dashed var(--line); border-radius: 14px; user-select: all; overflow-wrap: anywhere; }
+    .big-code.pw { font-size: 30px; letter-spacing: .06em; }
+    .err { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #f8d9cf; color: #7a2410; font-size: 15px; }
+    .center { text-align: center; }
+    .signin { max-width: 420px; margin: 30px auto 0; }
+    .signin h1, .gate h1 { font-size: 28px; margin: 6px 0 4px; }
+    .gate { max-width: 420px; margin: 30px auto 0; }
+    .btn.red { background: #a3341c; color: #fff; border-color: transparent; }
+    #toast.bad { background: #a3341c; }
+    dialog p { margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <main id="app"><p class="empty">Loading...</p></main>
+  <dialog id="dlg"><div id="dlg-body"></div></dialog>
+  <div id="toast" role="status"></div>
+  <script src="/admin.js"></script>
+</body>
+</html>
