@@ -41,6 +41,7 @@ function postgresStorage(url) {
   // Hosted databases (Supabase, Neon) need SSL. Drop sslmode from the URL so our ssl setting applies.
   const local = /localhost|127\.0\.0\.1/.test(url);
   const clean = url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, '');
+  try { console.log('database host:', new URL(clean).hostname); } catch {}
   const pool = new Pool({ connectionString: clean, max: 3, ssl: local ? false : { rejectUnauthorized: false } });
   let ready;
   // Row level security with no policies blocks Supabase's public API from the table. The app's own role owns it, so it still has access.
@@ -50,16 +51,17 @@ function postgresStorage(url) {
     async get(id) { await init(); const { rows } = await pool.query('SELECT doc FROM calendars WHERE id = $1', [id]); return rows[0]?.doc || null; },
     async create(g) { await init(); await pool.query('INSERT INTO calendars (id, doc) VALUES ($1, $2)', [g.id, g]); },
     // Lock the row so two friends saving at once don't overwrite each other.
+    // Statements are batched into two round trips to keep saves quick. The id is checked against ID_RE first.
     async update(id, fn) {
       await init();
+      if (!ID_RE.test(id)) return null;
       const c = await pool.connect();
       try {
-        await c.query('BEGIN');
-        const { rows } = await c.query('SELECT doc FROM calendars WHERE id = $1 FOR UPDATE', [id]);
-        if (!rows[0]) { await c.query('ROLLBACK'); return null; }
-        const g = rows[0].doc; const r = fn(g); g.updatedAt = Date.now();
-        await c.query('UPDATE calendars SET doc = $2, updated_at = now() WHERE id = $1', [id, g]);
-        await c.query('COMMIT');
+        const res = await c.query(`BEGIN; SELECT doc FROM calendars WHERE id = '${id}' FOR UPDATE;`);
+        const row = res[1].rows[0];
+        if (!row) { await c.query('ROLLBACK'); return null; }
+        const g = row.doc; const r = fn(g); g.updatedAt = Date.now();
+        await c.query(`UPDATE calendars SET doc = ${c.escapeLiteral(JSON.stringify(g))}::jsonb, updated_at = now() WHERE id = '${id}'; COMMIT;`);
         return { g, r };
       } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
     },
