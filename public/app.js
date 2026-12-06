@@ -420,7 +420,7 @@ function renderSignin() {
       <p class="lede">On your other phone, open <b>My account</b> and tap <b>Get a sign-in code</b>. Then type the code here.</p>
       ${errBox(s.error)}
       <label for="scode">Code</label>
-      <input id="scode" name="code" class="code-input" maxlength="6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABC123" required ${s.error ? 'aria-invalid="true"' : ''}>
+      <input id="scode" name="signcode" class="code-input" maxlength="6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABC123" required ${s.error ? 'aria-invalid="true"' : ''}>
       <div class="wiz-actions"><button class="btn primary">Sign in</button></div>
     </form>
     <div class="or">or</div>
@@ -441,13 +441,13 @@ function renderSignin() {
     <section class="card">${body}</section>
     <p class="signin-line">New here? <button class="btn quiet small" data-act="start">Make an account</button></p></div>`;
   const f = $('#sf');
-  (f.username || f.code).focus();
+  (f.username || f.signcode).focus();
   f.onsubmit = async e => {
     e.preventDefault();
     const btn = f.querySelector('.btn.primary'); btn.disabled = true; btn.textContent = 'Signing in…';
     try {
       const out = s.mode === 'code'
-        ? await api('/auth/code', { code: f.code.value.trim().toUpperCase() })
+        ? await api('/auth/code', { code: f.signcode.value.trim().toUpperCase() })
         : await api('/auth/login', { username: f.username.value.trim().toLowerCase(), password: f.password.value });
       S.signin = null;
       $('#app').innerHTML = '<p class="muted" style="padding:40px 4px">Loading your calendars…</p>';
