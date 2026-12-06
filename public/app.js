@@ -46,11 +46,84 @@ function toast(msg) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
+// ---------- account ----------
+// The session token is kept as a plain string under "token" (the admin page reads it too).
+let U = null; // the signed-in user, or null
+const getToken = () => { try { return localStorage.getItem('token') || ''; } catch { return ''; } };
+const setToken = t => { try { t ? localStorage.setItem('token', t) : localStorage.removeItem('token'); } catch {} };
+function dropSession() { setToken(''); U = null; }
+
 async function api(path, body) {
-  const res = await fetch('/api' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const headers = {};
+  const token = getToken();
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body) headers['Content-Type'] = 'application/json';
+  let res;
+  try { res = await fetch('/api' + path, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers }); }
+  catch { const err = new Error("Can't reach the server. Check your connection."); err.status = 0; throw err; }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong');
+  if (!res.ok) {
+    // The token stopped working (password changed on another phone, account deleted...).
+    if (res.status === 401 && token && !path.startsWith('/auth/')) {
+      dropSession();
+      if (path !== '/me') setTimeout(() => { toast('You were signed out. Please sign in again.'); render(); }, 0);
+    }
+    const err = new Error(data.error || 'Something went wrong'); err.status = res.status; throw err;
+  }
   return data;
+}
+
+// Old data from before accounts: "profile", "me:<calendarId>" and "secrets" on this phone.
+function legacyMembers() {
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k.startsWith('me:') && store.get(k, null)) out.push({ calendarId: k.slice(3), memberId: store.get(k, null) });
+    }
+  } catch {}
+  return out;
+}
+const hasLegacy = () => !!store.get('profile', null) || legacyMembers().length > 0;
+
+// After signing up or in: link old calendar spots to the account, move private titles over, then forget the old keys.
+async function migrateLegacy() {
+  if (!U || !hasLegacy()) return 0;
+  let linked = 0;
+  for (const { calendarId, memberId } of legacyMembers()) {
+    try { await api(`/g/${calendarId}/op`, { type: 'claimMember', memberId }); linked++; } catch {}
+  }
+  const sec = store.get('secrets', {});
+  if (Object.keys(sec).length) { try { U = (await api('/me', { secrets: sec })).user; } catch {} }
+  if (linked) { try { U = (await api('/me')).user; } catch {} }
+  try {
+    for (const k of Object.keys(localStorage)) if (k === 'profile' || k === 'secrets' || k.startsWith('me:')) localStorage.removeItem(k);
+  } catch {}
+  S.me = null;
+  return linked;
+}
+
+// Signed in (new account, password or code). Link old data, then carry on where they were.
+async function signedIn({ token, user }) {
+  setToken(token); U = user;
+  const linked = await migrateLegacy();
+  if (groupId && S.claim) {
+    const memberId = S.claim; S.claim = null;
+    await refresh(true, true);
+    if (!me()) {
+      try { await api(`/g/${groupId}/op`, { type: 'claimMember', memberId }); addCalendar(groupId, S.group?.name); }
+      catch (e) { toast(e.message); }
+    }
+  }
+  if (groupId) await refresh(true, true);
+  return linked;
+}
+function addCalendar(id, name) {
+  if (U && !U.calendars.some(c => c.id === id)) U.calendars.push({ id, name: name || 'Calendar' });
+}
+async function saveMe(changes) {
+  U = (await api('/me', changes)).user;
+  return U;
 }
 
 // ---------- schedule logic ----------
@@ -82,9 +155,15 @@ function entries(m, ds) {
 const eventsOn = (m, ds) => (m.events || []).filter(e => e.date <= ds && ds <= (e.until || e.date))
   .sort((a, b) => (a.start || '').localeCompare(b.start || ''));
 const isFree = (m, ds) => entries(m, ds).every(e => e.off) && !eventsOn(m, ds).some(e => e.busy);
-// Private event titles never leave this phone; friends (and your other phones) see "Busy".
-const secrets = () => store.get('secrets', {});
-const evTitle = (m, e) => (e.private && m.id === S.me ? secrets()[e.id] || 'Busy' : e.title);
+// Private event titles are saved on your account (or this phone if signed out); friends see "Busy".
+const secrets = () => (U ? U.secrets || {} : store.get('secrets', {}));
+async function setSecret(id, title) {
+  if (U) return saveMe({ secrets: { [id]: title || null } });
+  const sec = store.get('secrets', {});
+  if (title) sec[id] = title; else delete sec[id];
+  store.set('secrets', sec);
+}
+const evTitle = (m, e) => (e.private && m.id === me()?.id ? secrets()[e.id] || 'Busy' : e.title);
 const evTime = e => (e.start ? `${e.start}–${e.end}` : 'All day');
 const fmtDay = ds => parse(ds).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 const hours = e => (e.start && e.end ? `${e.start}–${e.end}` : 'All day');
@@ -102,12 +181,13 @@ function defaultShiftTypes() {
   ];
 }
 const defaultRule = () => ({ id: rid(), label: 'Work', days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', every: 1, from: today(), until: '' });
-const getProfile = () => store.get('profile', null);
-const saveProfile = p => store.set('profile', p);
+// Your profile is the signed-in user. Signed out, an old profile from before accounts may still be on this phone.
+const getProfile = () => U || store.get('profile', null);
 function profileFrom(m) {
   const kind = m.kind || (m.recurring.length ? 'office' : 'shift');
   return { name: m.name, color: m.color, kind, shiftTypes: m.shiftTypes, recurring: m.recurring };
 }
+const HOURS_OPS = ['saveShiftType', 'deleteShiftType', 'saveRule', 'deleteRule'];
 
 // ---------- state ----------
 const groupId = (location.pathname.match(/^\/g\/([A-Za-z0-9]+)/) || [])[1];
@@ -122,8 +202,11 @@ const S = {
   paint: undefined, // undefined = not editing, null = eraser, string = shift type id
   wiz: null,        // onboarding: { step, draft }
   peek: false,      // looking at a calendar without joining
+  signin: null,     // sign-in screen: { mode: 'password' | 'code', error, field }
+  claim: null,      // member to link to the account once signed in
 };
-const me = () => S.group?.members.find(m => m.id === S.me);
+// "You" in a calendar: the member linked to your account. Signed out, the old per-phone key.
+const me = () => (U ? S.group?.members.find(m => m.userId === U.id) : S.group?.members.find(m => m.id === S.me));
 const setView = v => { S.view = v; store.set('view:' + groupId, v); };
 
 // Saves can overlap when you tap quickly. Only the last reply updates the screen,
@@ -135,26 +218,32 @@ async function op(body) {
     const { group, result } = await api(`/g/${groupId}/op`, body);
     if (pending === 1) {
       S.group = group;
-      const m = me(); if (m && body.memberId === m.id) saveProfile(profileFrom(m));
+      const m = me();
+      // Keep the account's hours in step, so the next calendar you join starts with them.
+      if (m && body.memberId === m.id && HOURS_OPS.includes(body.type)) {
+        if (U) saveMe({ shiftTypes: m.shiftTypes, recurring: m.recurring }).catch(() => {});
+        else if (store.get('profile', null)) store.set('profile', profileFrom(m));
+      }
       render();
     }
     return result;
-  } catch (e) { toast(e.message); pending === 1 && refresh(true); }
+  } catch (e) { toast(e.message); if (pending === 1) refresh(true); }
   finally { pending--; }
 }
 
-async function refresh(force) {
-  if (!groupId || document.hidden || refresh.busy || drag || (pending && !force)) return;
+async function refresh(force, silent) {
+  if (!groupId || (document.hidden && !force) || refresh.busy || drag || (pending && !force)) return;
   refresh.busy = true;
   try {
     S.group = await api('/g/' + groupId);
     const recent = store.get('recent', []).filter(r => r.id !== groupId);
     store.set('recent', [{ id: groupId, name: S.group.name }, ...recent].slice(0, 8));
-    if (S.me && !me()) { S.me = null; store.set('me:' + groupId, null); }
-    if (!S.wiz) render();
-    if (new URLSearchParams(location.search).has('join') && !me() && getProfile()) {
+    if (!U && S.me && !S.group.members.some(m => m.id === S.me)) { S.me = null; store.set('me:' + groupId, null); }
+    if (me()) addCalendar(groupId, S.group.name);
+    if (!silent && !S.wiz && !S.signin) render();
+    if (!silent && new URLSearchParams(location.search).has('join') && !me() && U) {
       history.replaceState(null, '', location.pathname);
-      joinGroup(groupId, getProfile());
+      joinGroup(groupId);
     }
   } catch (e) {
     if (!S.group) $('#app').innerHTML = `<section class="card"><h1>Calendar not found</h1><p class="muted" style="margin:8px 0 18px">${esc(e.message)}. Check the link, or start a new one.</p><a class="btn primary" href="/">Go home</a></section>`;
@@ -164,39 +253,58 @@ async function refresh(force) {
 // ---------- routing ----------
 function render() {
   if (S.wiz) return renderWizard();
-  if (!groupId) return getProfile() ? renderHome() : renderLanding();
+  if (S.signin) return renderSignin();
+  if (!groupId) return U ? renderHome() : renderLanding();
   if (!S.group) return;
   if (!me() && !S.peek) return renderInvite();
   renderCalendar();
 }
 
-// ---------- landing (first visit) ----------
+// ---------- landing (signed out) ----------
+const showMigrate = () => !U && hasLegacy() && !sessionStorage.getItem('migrate-later');
+function migrateCard() {
+  return `<section class="card migrate">
+    <span class="kicker">New: accounts</span>
+    <h2>Make an account so your calendar works on all your devices</h2>
+    <p class="muted">It takes a minute. Your name, colour and hours are already filled in.</p>
+    <div class="stack"><button class="btn primary block" data-act="migrate">Make my account</button>
+      <button class="btn block" data-act="signin">I already have an account</button>
+      <button class="btn quiet block" data-act="migrate-later">Not now</button></div>
+  </section>`;
+}
+
 function renderLanding() {
   const recent = store.get('recent', []);
+  const nudge = showMigrate();
   $('#app').innerHTML = `
+    ${nudge ? `<div style="padding-top:14px">${migrateCard()}</div>` : `
     <section class="hero">
       <div class="sun" aria-hidden="true"></div>
       <h1>See who's on.<br><em>See who's free.</em></h1>
       <p>A shared calendar for friends who work shifts, office hours, or anything in between.</p>
       <ol class="how"><li>Create your profile</li><li>Set your working hours</li><li>Join a shared calendar</li></ol>
       <button class="btn primary block" data-act="start">Get started</button>
-    </section>
+      <p class="signin-line">Already have an account? <button class="btn quiet small" data-act="signin">Sign in</button></p>
+    </section>`}
     ${recentList(recent)}
-    <p class="fine">No accounts or passwords. Your profile is saved on this phone.</p>`;
+    <p class="fine">${hasLegacy() ? 'Your old profile is only on this phone. An account keeps it safe.' : 'Make an account once. Then sign in on any phone.'}</p>`;
 }
 
-function recentList(recent) {
-  if (!recent.length) return '';
-  return `<section class="card" style="margin-top:18px"><h3>Your calendars</h3><div class="list">${recent.map(r => `<a class="item" href="/g/${esc(r.id)}"><span class="grow name">${esc(r.name)}</span><span class="go">Open ›</span></a>`).join('')}</div></section>`;
+function recentList(list, title = 'Your calendars') {
+  if (!list.length) return '';
+  return `<section class="card" style="margin-top:18px"><h3>${title}</h3><div class="list">${list.map(r => `<a class="item" href="/g/${esc(r.id)}"><span class="grow name">${esc(r.name)}</span><span class="go">Open ›</span></a>`).join('')}</div></section>`;
 }
 
-// ---------- home (has a profile) ----------
+// ---------- home (signed in) ----------
 function renderHome() {
-  const p = getProfile(), recent = store.get('recent', []);
+  const p = U;
+  const mine = U.calendars || [];
+  // Calendars opened on this phone but not linked to the account still show up.
+  const list = [...mine, ...store.get('recent', []).filter(r => !mine.some(c => c.id === r.id))];
   $('#app').innerHTML = `
-    <header class="appbar"><div class="title"><b>Hi, ${esc(p.name)}</b><small>${kindLabel(p)}</small></div><button class="btn small" data-act="profile">Edit profile</button></header>
-    ${recentList(recent)}
-    ${joinOrCreate(!recent.length)}`;
+    <header class="appbar"><div class="title"><b>Hi, ${esc(p.name)}</b><small>${kindLabel(p)}</small></div><button class="btn small" data-act="account">My account</button></header>
+    ${recentList(list)}
+    ${joinOrCreate(!list.length)}`;
   wireJoinOrCreate();
 }
 const kindLabel = p => p.kind === 'office' ? (p.recurring[0] ? `${dayList(p.recurring[0].days)} · ${p.recurring[0].start}–${p.recurring[0].end}` : 'Set hours') : p.kind === 'none' ? 'Not working' : `Shift worker · ${p.shiftTypes.length} shift types`;
@@ -217,7 +325,7 @@ function wireJoinOrCreate() {
   $('#create').onsubmit = async e => {
     e.preventDefault();
     const btn = e.target.querySelector('button'); btn.disabled = true;
-    try { const g = await api('/g', { name: $('#gname').value }); await joinGroup(g.id, getProfile()); }
+    try { const g = await api('/g', { name: $('#gname').value }); await joinGroup(g.id); }
     catch (err) { toast(err.message); btn.disabled = false; }
   };
   $('#joinlink').onsubmit = e => {
@@ -229,16 +337,18 @@ function wireJoinOrCreate() {
   };
 }
 
-// Add the profile to a calendar, remember who you are there, and open it.
-async function joinGroup(id, p) {
+// Add your profile to a calendar (linked to your account) and open it.
+async function joinGroup(id) {
+  const p = getProfile();
+  if (!p) return startWizard();
   try {
     const { result } = await api(`/g/${id}/op`, { type: 'addMember', name: p.name, color: p.color, kind: p.kind, shiftTypes: p.shiftTypes, recurring: p.recurring });
-    store.set('me:' + id, result);
+    if (!U) store.set('me:' + id, result);
     store.set('view:' + id, 'me');
     store.set('fresh:' + id, true);
     if (id === groupId) { S.me = result; S.view = 'me'; S.wiz = null; S.peek = false; await refresh(true); welcome(); }
     else location.href = '/g/' + id;
-  } catch (err) { toast(err.message); }
+  } catch (err) { toast(err.message); render(); }
 }
 
 // First time in a calendar: shift workers go straight to marking their days.
@@ -252,16 +362,18 @@ function welcome() {
 
 // ---------- invite (opened a shared link, not joined yet) ----------
 function renderInvite() {
-  const g = S.group, p = getProfile();
+  const g = S.group;
   $('#app').innerHTML = `
     <header class="appbar"><a class="icon-btn" href="/" aria-label="Home">‹</a><span class="grow"></span></header>
+    ${showMigrate() ? migrateCard() : ''}
     <section class="card">
       <span class="kicker">You're invited</span>
       <h1 style="font-size:32px;margin:6px 0 8px">${esc(g.name)}</h1>
       <p class="muted">${g.members.length ? `${g.members.length} ${g.members.length === 1 ? 'person shares' : 'people share'} their hours here.` : 'Nobody has joined yet. Be the first.'}</p>
       <div style="margin-top:20px;display:grid;gap:10px">
-        ${p ? `<button class="btn primary block" data-act="join-as">Join as ${esc(p.name)}</button><button class="btn block" data-act="start">Change my profile first</button>`
-            : `<button class="btn primary block" data-act="start">Get started</button><p class="muted small" style="text-align:center">1. Profile · 2. Working hours · 3. Join</p>`}
+        ${U ? `<button class="btn primary block" data-act="join-as">Join as ${esc(U.name)}</button><p class="muted small" style="text-align:center">Signed in as ${esc(U.username)}. <button class="btn quiet small" data-act="account">My account</button></p>`
+            : `<button class="btn primary block" data-act="start">Get started</button><p class="muted small" style="text-align:center">1. Profile · 2. Working hours · 3. Join</p>
+               <p class="signin-line">Already have an account? <button class="btn quiet small" data-act="signin">Sign in</button></p>`}
       </div>
     </section>
     ${g.members.length ? `<section class="card"><h3>Already joined on another phone?</h3><p class="muted small">Tap your name.</p>
@@ -270,24 +382,104 @@ function renderInvite() {
 }
 
 // ---------- onboarding ----------
-function startWizard() {
-  const p = getProfile();
+// New account. Prefilled from an old profile on this phone, or from the calendar spot being claimed.
+function startWizard(from) {
+  const p = from || store.get('profile', null);
   const used = new Set((S.group?.members || []).map(m => m.color));
-  S.wiz = { step: 1, draft: p ? structuredClone(p) : {
+  const base = {
     name: '', color: COLORS.find(c => !used.has(c)) || COLORS[0], kind: 'shift',
     shiftTypes: defaultShiftTypes(), recurring: [defaultRule()],
-  } };
+  };
+  const draft = p ? { ...base, ...structuredClone({ name: p.name, color: p.color, kind: p.kind || 'shift', shiftTypes: p.shiftTypes, recurring: p.recurring }) } : base;
+  if (!draft.shiftTypes?.length) draft.shiftTypes = defaultShiftTypes();
+  if (!draft.recurring?.length) draft.recurring = [defaultRule()];
+  draft.username = ''; draft.password = '';
+  S.signin = null;
+  S.wiz = { step: 1, draft, error: null, field: null };
   render(); scrollTo(0, 0);
 }
 
+// A password box with a Show button, so people can check what they typed.
+const pwField = (id, name, label, auto, hint = '') => `<label for="${id}">${label}</label>
+  <div class="pw"><input id="${id}" name="${name}" type="password" autocomplete="${auto}" minlength="6" required autocapitalize="off" spellcheck="false">
+  <button type="button" class="btn quiet small" data-showpw="${id}" aria-pressed="false">Show</button></div>${hint ? `<p class="field-hint">${hint}</p>` : ''}`;
+const errBox = msg => (msg ? `<p class="form-error" role="alert">${esc(msg)}</p>` : '');
+const USER_RE = /^[a-z0-9_.-]{3,24}$/;
+
+// ---------- sign in ----------
+function startSignin(mode = 'password', note = '') {
+  S.signin = { mode, error: null, note };
+  S.wiz = null; closeDialog();
+  render(); scrollTo(0, 0);
+}
+
+function renderSignin() {
+  const s = S.signin;
+  const body = s.mode === 'code' ? `
+    <form id="sf"><span class="kicker">Welcome back</span><h1>Sign in with a code</h1>
+      <p class="lede">On your other phone, open <b>My account</b> and tap <b>Get a sign-in code</b>. Then type the code here.</p>
+      ${errBox(s.error)}
+      <label for="scode">Code</label>
+      <input id="scode" name="code" class="code-input" maxlength="6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABC123" required ${s.error ? 'aria-invalid="true"' : ''}>
+      <div class="wiz-actions"><button class="btn primary">Sign in</button></div>
+    </form>
+    <div class="or">or</div>
+    <button class="btn block" data-act="signin-password">Use my username and password</button>`
+  : `
+    <form id="sf"><span class="kicker">Welcome back</span><h1>Sign in</h1>
+      ${s.note ? `<p class="lede">${esc(s.note)}</p>` : ''}
+      ${errBox(s.error)}
+      <label for="suser">Username</label>
+      <input id="suser" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required ${s.error ? 'aria-invalid="true"' : ''}>
+      ${pwField('spass', 'password', 'Password', 'current-password')}
+      <div class="wiz-actions"><button class="btn primary">Sign in</button></div>
+    </form>
+    <div class="or">or</div>
+    <button class="btn block" data-act="signin-code">Sign in with a code from your other phone</button>`;
+  $('#app').innerHTML = `<div class="wiz">
+    <header class="appbar"><button class="icon-btn" data-act="signin-cancel" aria-label="Back">‹</button><span class="grow"></span></header>
+    <section class="card">${body}</section>
+    <p class="signin-line">New here? <button class="btn quiet small" data-act="start">Make an account</button></p></div>`;
+  const f = $('#sf');
+  (f.username || f.code).focus();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const btn = f.querySelector('.btn.primary'); btn.disabled = true; btn.textContent = 'Signing in…';
+    try {
+      const out = s.mode === 'code'
+        ? await api('/auth/code', { code: f.code.value.trim().toUpperCase() })
+        : await api('/auth/login', { username: f.username.value.trim().toLowerCase(), password: f.password.value });
+      S.signin = null;
+      $('#app').innerHTML = '<p class="muted" style="padding:40px 4px">Loading your calendars…</p>';
+      const linked = await signedIn(out);
+      toast(linked ? `Welcome back, ${U.name}. Your calendars are linked.` : `Welcome back, ${U.name}`);
+      render(); scrollTo(0, 0);
+    } catch (err) {
+      s.error = err.status === 0 ? err.message : err.message || 'That did not work. Try again.';
+      const keep = s.mode === 'password' ? f.username.value : '';
+      render();
+      if (keep) { $('#suser').value = keep; $('#spass').focus(); }
+    }
+  };
+}
+
 function renderWizard() {
-  const { step, draft: d } = S.wiz;
+  const { step, draft: d, error, field } = S.wiz;
   const names = ['Profile', 'Working hours', 'Join calendar'];
   const steps = `<div class="steps" aria-label="Step ${step} of 3">${names.map((n, i) => `<div class="${i < step ? 'done' : ''} ${i + 1 === step ? 'now' : ''}"><i></i><span>${n}</span></div>`).join('')}</div>`;
   let body = '';
   if (step === 1) {
-    body = `<form id="wf"><span class="kicker">Step 1 of 3</span><h1>Create your profile</h1><p class="lede">This is how your friends will see you.</p>
-      <label for="wname">Your name</label><input id="wname" name="name" value="${esc(d.name)}" maxlength="24" autocomplete="given-name" required>
+    const userErr = field === 'username' ? error : null;
+    body = `<form id="wf" novalidate><span class="kicker">Step 1 of 3</span><h1>Create your profile</h1><p class="lede">This is how your friends will see you.</p>
+      ${field ? '' : errBox(error)}
+      <label for="wname">Your name</label><input id="wname" name="name" value="${esc(d.name)}" maxlength="24" autocomplete="given-name" required ${field === 'name' ? 'aria-invalid="true"' : ''}>
+      ${field === 'name' ? errBox(error) : ''}
+      <label for="wuser">Pick a username</label>
+      <input id="wuser" name="username" value="${esc(d.username)}" maxlength="24" autocomplete="username" autocapitalize="off" spellcheck="false" required ${userErr ? 'aria-invalid="true"' : ''} aria-describedby="wuser-hint">
+      ${userErr ? errBox(userErr) : ''}
+      <p class="field-hint" id="wuser-hint">You'll use this to sign in on other devices. Letters, numbers, dots, dashes or _.</p>
+      ${pwField('wpass', 'password', 'Pick a password', 'new-password', 'At least 6 characters.')}
+      ${field === 'password' ? errBox(error) : ''}
       <label>Your colour</label><div class="colors">${COLORS.map(c => `<label><input type="radio" name="color" value="${c}" ${c === d.color ? 'checked' : ''}><span style="--c:${c}" aria-label="${c}"></span></label>`).join('')}</div>
       <label>How do you work?</label>
       <div class="choice">
@@ -319,23 +511,59 @@ function renderWizard() {
       inner = `<h1>No hours to set</h1><p class="lede">You'll show as free every day. If you pick up a shift or go away, mark it on the calendar.</p>`;
     }
     body = `<form id="wf"><span class="kicker">Step 2 of 3</span>${inner}
-      <div class="wiz-actions"><button type="button" class="btn" data-wiz="back">Back</button><button class="btn primary">Next</button></div></form>`;
+      ${errBox(error)}
+      <p class="field-hint" style="margin-top:18px">Next we make your account, so you can sign in on any phone.</p>
+      <div class="wiz-actions"><button type="button" class="btn" data-wiz="back">Back</button><button class="btn primary">Create my account</button></div></form>`;
   } else {
     const g = S.group;
     body = `<span class="kicker">Step 3 of 3</span><h1>Join a shared calendar</h1>
-      <div class="card" style="margin:14px 0 0;box-shadow:none;border:1.5px solid var(--line)"><div class="row"><span class="dot" style="--c:${d.color};width:20px;height:20px"></span><div class="grow"><b>${esc(d.name)}</b><div class="muted small">${kindLabel(d)}</div></div><button class="btn quiet small" data-wiz="edit">Edit</button></div></div>
+      <p class="done-note">Your account is ready. You're signed in as <b>${esc(U.username)}</b>.</p>
+      <div class="card" style="margin:14px 0 0;box-shadow:none;border:1.5px solid var(--line)"><div class="row"><span class="dot" style="--c:${U.color};width:20px;height:20px"></span><div class="grow"><b>${esc(U.name)}</b><div class="muted small">${kindLabel(U)}</div></div></div></div>
       ${g ? `<p class="lede" style="margin-top:18px">You're joining <b style="color:var(--ink)">${esc(g.name)}</b>. Everyone there will see your hours.</p>
-        <div class="wiz-actions"><button type="button" class="btn" data-wiz="back">Back</button><button class="btn primary" data-wiz="join">Join calendar</button></div>`
+        <div class="wiz-actions"><button type="button" class="btn" data-wiz="later">Not now</button><button class="btn primary" data-wiz="join">Join calendar</button></div>`
       : `<div style="margin-top:14px">${joinOrCreate(true).replace('class="card"', 'class=""')}</div>
-        <div class="wiz-actions"><button type="button" class="btn" data-wiz="back">Back</button><span class="grow"></span><button type="button" class="btn quiet" data-wiz="later">Do this later</button></div>`}`;
+        <div class="wiz-actions"><span class="grow"></span><button type="button" class="btn quiet" data-wiz="later">Do this later</button></div>`}`;
   }
   $('#app').innerHTML = `<div class="wiz">${steps}<section class="card">${body}</section></div>`;
   if (step === 3 && !S.group) wireJoinOrCreate();
   const f = $('#wf');
   if (f) {
-    f.onsubmit = e => { e.preventDefault(); if (readStep()) { S.wiz.step++; if (S.wiz.step === 3) saveProfile(S.wiz.draft); render(); scrollTo(0, 0); } };
+    f.onsubmit = e => {
+      e.preventDefault();
+      if (!readStep()) return;
+      if (S.wiz.step === 2) return register(f.querySelector('.btn.primary'));
+      S.wiz.step++; S.wiz.error = S.wiz.field = null; render(); scrollTo(0, 0);
+    };
     f.querySelectorAll('[name=allday]').forEach(c => c.onchange = () => { c.closest('.shift-edit').querySelector('.times').hidden = c.checked; });
-    if (step === 1 && !d.name) $('#wname').focus();
+    if (step === 1) {
+      f.password.value = d.password || '';
+      const focus = field === 'username' ? f.username : field === 'password' ? f.password : !d.name ? f.name : null;
+      focus?.focus();
+    }
+  }
+}
+
+// End of step 2: make the account with the whole profile, then step 3 runs signed in.
+async function register(btn) {
+  const d = S.wiz.draft;
+  btn.disabled = true; btn.textContent = 'Making your account…';
+  try {
+    const out = await api('/auth/register', { username: d.username, password: d.password, name: d.name, color: d.color, kind: d.kind, shiftTypes: d.shiftTypes, recurring: d.recurring });
+    const claimed = !!S.claim;
+    const linked = await signedIn(out);
+    d.password = '';
+    // Already in this calendar (claimed an old spot): skip step 3.
+    if (groupId && me()) { S.wiz = null; toast(`You're in, ${U.name}. Your account is ready.`); render(); return welcome(); }
+    if (!groupId && (linked || claimed)) { S.wiz = null; toast('Your account is ready. Your calendars are linked.'); return render(); }
+    S.wiz.step = 3; S.wiz.error = S.wiz.field = null; render(); scrollTo(0, 0);
+  } catch (err) {
+    if (err.status === 409 || /username/i.test(err.message)) {
+      S.wiz.step = 1; S.wiz.field = 'username';
+      S.wiz.error = err.status === 409 ? 'That username is taken. Try another one.' : err.message;
+    } else if (/password/i.test(err.message)) {
+      S.wiz.step = 1; S.wiz.field = 'password'; S.wiz.error = err.message;
+    } else { S.wiz.error = err.message; S.wiz.field = null; }
+    render(); scrollTo(0, 0);
   }
 }
 
@@ -344,7 +572,13 @@ function readStep() {
   const f = $('#wf'), d = S.wiz.draft;
   if (S.wiz.step === 1) {
     d.name = f.name.value.trim(); d.color = f.color.value; d.kind = f.kind.value;
-    if (!d.name) return toast('Add your name'), false;
+    d.username = f.username.value.trim().toLowerCase(); d.password = f.password.value;
+    const bad = (field, msg) => { S.wiz.field = field; S.wiz.error = msg; render(); return false; };
+    if (!d.name) return bad('name', 'Add your name.');
+    if (d.username.length < 3) return bad('username', 'Your username needs at least 3 characters.');
+    if (!USER_RE.test(d.username)) return bad('username', 'Use only letters, numbers, dots, dashes or _. No spaces.');
+    if (d.password.length < 6) return bad('password', 'Your password needs at least 6 characters.');
+    S.wiz.error = S.wiz.field = null;
   }
   if (S.wiz.step === 2 && d.kind === 'shift') {
     d.shiftTypes = [...f.querySelectorAll('.shift-edit')].map(el => {
@@ -429,7 +663,7 @@ function renderCalendar() {
     free.length ? `Free: <b>${free.map(m => esc(m.name)).join(', ')}</b>` : 'Nobody is free';
   const rows = visible.map(m => {
     const es = entries(m, S.selected);
-    const mine = m.id === S.me;
+    const mine = m.id === me()?.id;
     const who = visible.length > 1 ? `${esc(m.name)} · ` : '';
     const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span><div class="grow"><div class="name">${esc(e.name)}</div><div class="meta">${who}${esc(hours(e))}</div></div>`).join('')
       : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow"><div class="name">Free</div><div class="meta">${esc(m.name)}</div></div>`;
@@ -461,6 +695,7 @@ function renderCalendar() {
       <button class="title" data-act="group"><b>${esc(g.name)}</b><small>${g.members.length} ${g.members.length === 1 ? 'person' : 'people'} · Calendar settings</small></button>
       <button class="btn small" data-act="share">Invite</button>`}
     </header>
+    ${you && !painting && showMigrate() ? `<div class="hint row"><span class="grow">Make an account so this calendar works on all your devices.</span><button class="btn primary small" data-act="migrate">Make account</button><button class="icon-btn" data-act="migrate-later" aria-label="Not now">✕</button></div>` : ''}
     ${you && !painting ? `<div class="toggle" role="group" aria-label="Whose calendar"><button data-view="me" aria-pressed="${view === 'me'}">Just me</button><button data-view="all" aria-pressed="${view === 'all'}">Everyone</button></div>` : ''}
     <section class="card ${painting ? 'editing' : ''}">
       <div class="month-row">
@@ -508,12 +743,38 @@ const head = title => `<div class="dlg-head"><h2>${title}</h2><button class="ico
 
 const colorPicker = (name, value) => `<div class="colors">${(COLORS.includes(value) ? COLORS : [...COLORS, value]).map(c => `<label><input type="radio" name="${name}" value="${c}" ${c === value ? 'checked' : ''}><span style="--c:${c}"></span></label>`).join('')}</div>`;
 
+// Where shift and hours edits go: this calendar (ops) or the account (POST /api/me).
+const calendarHours = () => {
+  const m = me();
+  return {
+    m, back: meDialog,
+    saveType: t => op({ type: 'saveShiftType', memberId: m.id, shiftType: t }),
+    delType: t => op({ type: 'deleteShiftType', memberId: m.id, typeId: t.id }),
+    saveRule: r => op({ type: 'saveRule', memberId: m.id, rule: r }),
+    delRule: r => op({ type: 'deleteRule', memberId: m.id, ruleId: r.id }),
+  };
+};
+const accountHours = () => {
+  const save = async ch => { try { await saveMe(ch); toast('Saved'); } catch (e) { toast(e.message); } };
+  const upsert = (list, x) => { x = { ...x, id: x.id || rid() }; const i = list.findIndex(y => y.id === x.id); const out = list.slice(); i >= 0 ? (out[i] = x) : out.push(x); return out; };
+  return {
+    m: U, back: () => accountDialog(),
+    saveType: t => save({ shiftTypes: upsert(U.shiftTypes, t) }),
+    delType: t => save({ shiftTypes: U.shiftTypes.filter(x => x.id !== t.id) }),
+    saveRule: r => save({ recurring: upsert(U.recurring, r) }),
+    delRule: r => save({ recurring: U.recurring.filter(x => x.id !== r.id) }),
+  };
+};
+
 function meDialog() {
   const m = me(); if (!m) return;
   openDialog(`${head('My profile and hours')}
+    ${U ? `<button class="item" data-act-dlg="account"><span class="dot" style="--c:${U.color};width:20px;height:20px"></span><div class="grow"><div class="name">My account</div><div class="meta">Signed in as ${esc(U.username)}. Other devices, password, sign out.</div></div><span class="go">Open ›</span></button>`
+      : `<div class="hint" style="margin-top:8px">Make an account so this calendar works on all your devices. <button class="btn primary small" style="margin-top:10px" data-act-dlg="migrate">Make my account</button></div>`}
     <form id="prof">
       <label for="pn">Name</label><input id="pn" name="name" value="${esc(m.name)}" maxlength="24">
       <label>Colour</label>${colorPicker('color', m.color)}
+      ${U ? '<p class="field-hint">This changes your name and colour in all your calendars.</p>' : ''}
       <div class="actions"><button class="btn small">Save</button></div>
     </form>
     <div class="section"><h3>My shifts</h3>
@@ -527,23 +788,32 @@ function meDialog() {
       <div class="actions"><button class="btn small" data-rule="">+ Add regular hours</button></div>
     </div>
     <div class="actions" style="justify-content:space-between;margin-top:30px">
-      <button class="btn quiet small" data-act-dlg="switch">Not you?</button>
+      ${U ? '<span></span>' : '<button class="btn quiet small" data-act-dlg="switch">Not you?</button>'}
       <button class="btn danger small" data-act-dlg="leave">Leave this calendar</button>
     </div>`, el => {
     const f = el.querySelector('#prof');
-    f.onsubmit = async e => { e.preventDefault(); await op({ type: 'updateMember', memberId: m.id, name: f.name.value, color: f.color.value }); toast('Saved'); meDialog(); };
-    el.querySelectorAll('[data-type]').forEach(b => b.onclick = () => typeDialog(m.shiftTypes.find(t => t.id === b.dataset.type)));
-    el.querySelectorAll('[data-rule]').forEach(b => b.onclick = () => ruleDialog(m.recurring.find(r => r.id === b.dataset.rule)));
-    el.querySelector('[data-act-dlg=switch]').onclick = () => { S.me = null; store.set('me:' + groupId, null); closeDialog(); render(); };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      if (U) {
+        try { await saveMe({ name: f.name.value, color: f.color.value }); await refresh(true); toast('Saved'); } catch (err) { toast(err.message); }
+      } else await op({ type: 'updateMember', memberId: m.id, name: f.name.value, color: f.color.value });
+      if (me()) meDialog();
+    };
+    el.querySelectorAll('[data-type]').forEach(b => b.onclick = () => typeDialog(m.shiftTypes.find(t => t.id === b.dataset.type), calendarHours()));
+    el.querySelectorAll('[data-rule]').forEach(b => b.onclick = () => ruleDialog(m.recurring.find(r => r.id === b.dataset.rule), calendarHours()));
+    el.querySelector('[data-act-dlg=account]')?.addEventListener('click', () => accountDialog());
+    el.querySelector('[data-act-dlg=migrate]')?.addEventListener('click', () => { closeDialog(); startWizard(store.get('profile', null) || profileFrom(m)); });
+    el.querySelector('[data-act-dlg=switch]')?.addEventListener('click', () => { S.me = null; store.set('me:' + groupId, null); closeDialog(); render(); });
     el.querySelector('[data-act-dlg=leave]').onclick = async () => {
       if (!confirm('Leave this calendar? Your shifts here will be deleted.')) return;
-      await op({ type: 'removeMember', memberId: m.id }); S.me = null; store.set('me:' + groupId, null); closeDialog(); render();
+      await op({ type: 'removeMember', memberId: m.id });
+      if (U) U.calendars = U.calendars.filter(c => c.id !== groupId);
+      S.me = null; store.set('me:' + groupId, null); closeDialog(); render();
     };
   });
 }
 
-function typeDialog(t) {
-  const m = me();
+function typeDialog(t, ctx = calendarHours()) {
   const isNew = !t;
   t = t || { code: '', name: '', start: '09:00', end: '17:00', color: COLORS[5], off: false };
   const allDay = !t.start;
@@ -560,21 +830,20 @@ function typeDialog(t) {
     </form>`, el => {
     const f = el.querySelector('#tf');
     f.allday.onchange = () => { el.querySelector('#times').hidden = f.allday.checked; };
-    el.querySelector('[data-back]').onclick = meDialog;
+    el.querySelector('[data-back]').onclick = ctx.back;
     el.querySelector('[data-del]')?.addEventListener('click', async () => {
       if (!confirm(`Delete "${t.name}"? Days marked with it will be cleared.`)) return;
-      await op({ type: 'deleteShiftType', memberId: m.id, typeId: t.id }); meDialog();
+      await ctx.delType(t); ctx.back();
     });
     f.onsubmit = async e => {
       e.preventDefault();
-      await op({ type: 'saveShiftType', memberId: m.id, shiftType: { id: t.id, code: f.code.value, name: f.name.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, off: f.off.checked, color: f.color.value } });
-      meDialog();
+      await ctx.saveType({ id: t.id, code: f.code.value.trim().toUpperCase(), name: f.name.value.trim(), start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, off: f.off.checked, color: f.color.value });
+      ctx.back();
     };
   });
 }
 
-function ruleDialog(r) {
-  const m = me();
+function ruleDialog(r, ctx = calendarHours()) {
   const isNew = !r;
   r = r || defaultRule();
   openDialog(`${head(isNew ? 'Regular hours' : 'Edit regular hours')}
@@ -589,14 +858,14 @@ function ruleDialog(r) {
       <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-back>Back</button><button class="btn primary">Save</button></div>
     </form>`, el => {
     const f = el.querySelector('#rf');
-    el.querySelector('[data-back]').onclick = meDialog;
-    el.querySelector('[data-del]')?.addEventListener('click', async () => { await op({ type: 'deleteRule', memberId: m.id, ruleId: r.id }); meDialog(); });
+    el.querySelector('[data-back]').onclick = ctx.back;
+    el.querySelector('[data-del]')?.addEventListener('click', async () => { await ctx.delRule(r); ctx.back(); });
     f.onsubmit = async e => {
       e.preventDefault();
       const days = [...f.querySelectorAll('input[name=d]:checked')].map(i => Number(i.value));
       if (!days.length) return toast('Pick at least one day');
-      await op({ type: 'saveRule', memberId: m.id, rule: { id: isNew ? undefined : r.id, label: f.label.value, days, start: f.start.value, end: f.end.value, every: Number(f.every.value), from: f.from.value, until: f.until.value } });
-      meDialog();
+      await ctx.saveRule({ id: isNew ? undefined : r.id, label: f.label.value, days, start: f.start.value, end: f.end.value, every: Number(f.every.value), from: f.from.value, until: f.until.value });
+      ctx.back();
     };
   });
 }
@@ -617,7 +886,7 @@ function eventDialog(ev) {
       <label class="check"><input type="checkbox" name="allday" ${ev.start || isNew ? '' : 'checked'}> All day</label>
       <label class="check"><input type="checkbox" name="busy" ${ev.busy ? 'checked' : ''}> I'm not free (show me as busy)</label>
       <label class="check"><input type="checkbox" name="private" ${ev.private ? 'checked' : ''}> Private. Friends just see "Busy"</label>
-      <p class="field-hint" id="privnote" ${ev.private ? '' : 'hidden'}>The details stay on this phone only.</p>
+      <p class="field-hint" id="privnote" ${ev.private ? '' : 'hidden'}>${U ? 'Only you can see the details, on any phone you sign in on.' : 'The details stay on this phone only.'}</p>
       <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
     </form>`, el => {
     const f = el.querySelector('#ef');
@@ -631,15 +900,18 @@ function eventDialog(ev) {
     });
     el.querySelector('[data-del]')?.addEventListener('click', async () => {
       if (!confirm(`Delete "${title}"?`)) return;
-      const sec = secrets(); delete sec[ev.id]; store.set('secrets', sec);
       closeDialog(); await op({ type: 'deleteEvent', memberId: m.id, eventId: ev.id });
+      if (ev.private) setSecret(ev.id, null).catch(() => {});
     });
     f.onsubmit = async e => {
       e.preventDefault();
       if (f.until.value && f.until.value < f.date.value) return toast('"Until" must be after the start date');
-      const priv = f.private.checked, sec = secrets();
-      if (priv) sec[ev.id] = f.title.value.trim(); else delete sec[ev.id];
-      store.set('secrets', sec);
+      const priv = f.private.checked;
+      // Save the real title to the account first, so the calendar shows it straight away.
+      if (priv || secrets()[ev.id]) {
+        try { await setSecret(ev.id, priv ? f.title.value.trim() : null); }
+        catch (err) { return toast(err.message); }
+      }
       closeDialog();
       await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, busy: f.busy.checked, private: priv } });
       toast('Saved');
@@ -664,7 +936,7 @@ function groupDialog() {
   const g = S.group;
   openDialog(`${head('Calendar settings')}
     <form id="gf"><label for="gn">Calendar name</label><div class="row"><input id="gn" name="name" value="${esc(g.name)}" maxlength="50"><button class="btn small">Save</button></div></form>
-    <div class="section"><h3>People</h3><p>Anyone with the link can see this calendar and join.</p><div class="list">${g.members.map(m => `<div class="item"><span class="dot" style="--c:${m.color}"></span><span class="grow name">${esc(m.name)}${m.id === S.me ? ' <span class="muted">(you)</span>' : ''}</span><button class="btn danger small" data-rm="${m.id}">Remove</button></div>`).join('') || '<div class="empty">No one yet</div>'}</div></div>
+    <div class="section"><h3>People</h3><p>Anyone with the link can see this calendar and join.</p><div class="list">${g.members.map(m => `<div class="item"><span class="dot" style="--c:${m.color}"></span><span class="grow name">${esc(m.name)}${m.id === me()?.id ? ' <span class="muted">(you)</span>' : ''}</span><button class="btn danger small" data-rm="${m.id}">Remove</button></div>`).join('') || '<div class="empty">No one yet</div>'}</div></div>
     <div class="actions" style="justify-content:space-between"><a class="btn small" href="/">All calendars</a><button class="btn primary small" data-share>Invite friends</button></div>`, el => {
     const f = el.querySelector('#gf');
     f.onsubmit = async e => { e.preventDefault(); await op({ type: 'rename', name: f.name.value }); toast('Saved'); };
@@ -674,6 +946,152 @@ function groupDialog() {
       if (!confirm(`Remove ${m.name} and all their shifts?`)) return;
       await op({ type: 'removeMember', memberId: m.id }); groupDialog();
     });
+  });
+}
+
+// ---------- account settings ----------
+const KINDS = [['shift', 'Shifts', 'Days, afternoons, nights. Changes week to week.'], ['office', 'Set hours', 'Same hours most weeks, like 9 to 5.'], ['none', 'Not working', 'Student, between jobs, or retired.']];
+
+function accountDialog(open = '') {
+  if (!U) return;
+  const u = U;
+  const hoursList = u.kind === 'shift'
+    ? `<div class="list">${u.shiftTypes.map(t => `<button class="item" data-atype="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="${ink(t.color)}">${esc(t.code)}</span><div class="grow"><div class="name">${esc(t.name)}</div><div class="meta">${esc(hours(t))}${t.off ? ' · day off' : ''}</div></div><span class="go">Edit ›</span></button>`).join('')}</div>
+       <div class="actions"><button class="btn small" data-atype="">+ Add shift</button></div>`
+    : u.kind === 'office'
+      ? `<div class="list">${u.recurring.map(r => `<button class="item" data-arule="${r.id}"><div class="grow"><div class="name">${esc(r.label)}</div><div class="meta">${dayList(r.days)} · ${r.start}–${r.end}${r.every > 1 ? ` · every ${r.every} weeks` : ''}</div></div><span class="go">Edit ›</span></button>`).join('') || '<div class="empty">None yet</div>'}</div>
+         <div class="actions"><button class="btn small" data-arule="">+ Add hours</button></div>`
+      : '<p>You show as free every day.</p>';
+  openDialog(`${head('My account')}
+    <p class="muted">Signed in as <b style="color:var(--ink)">${esc(u.username)}</b></p>
+
+    <form id="acc-prof" class="section"><h3>Profile</h3>
+      <label for="an">Name</label><input id="an" name="name" value="${esc(u.name)}" maxlength="24" required>
+      <label>Colour</label>${colorPicker('color', u.color)}
+      <label>How do you work?</label>
+      <div class="choice">${KINDS.map(([v, t, s]) => `<label><input type="radio" name="kind" value="${v}" ${u.kind === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>
+      <p class="field-hint">Name and colour change in all your calendars.</p>
+      <div class="actions"><button class="btn primary small">Save profile</button></div>
+    </form>
+
+    <div class="section"><h3>${u.kind === 'shift' ? 'My shift types' : 'My working hours'}</h3>
+      <p>Used when you join a new calendar. To change a calendar you're in, open it and tap your name.</p>
+      ${hoursList}
+    </div>
+
+    <div class="section"><h3>Add another device</h3>
+      <p>Get a code, then on your other phone tap <b>Sign in</b> and <b>Sign in with a code</b>.</p>
+      <div id="code-out"></div>
+      <div class="actions" style="justify-content:flex-start"><button class="btn small" data-acc="code">Get a sign-in code</button></div>
+    </div>
+
+    <div class="section"><h3>Password</h3>
+      ${open === 'password' ? `<form id="acc-pw">
+        ${pwField('pcur', 'current', 'Current password', 'current-password')}
+        ${pwField('pnew', 'next', 'New password', 'new-password', 'At least 6 characters. Your other phones will be signed out.')}
+        <div id="pw-err"></div>
+        <div class="actions"><button type="button" class="btn small" data-acc="close">Cancel</button><button class="btn primary small">Change password</button></div>
+      </form>` : '<div class="actions" style="justify-content:flex-start"><button class="btn small" data-acc="password">Change password</button></div>'}
+    </div>
+
+    <div class="section"><h3>Sign out</h3>
+      <p>Your calendars stay safe. Sign in again any time.</p>
+      <div class="actions" style="justify-content:flex-start"><button class="btn small" data-acc="signout">Sign out on this phone</button>
+        ${u.isAdmin ? '<a class="btn quiet small" href="/admin">Admin page</a>' : ''}</div>
+    </div>
+
+    <div class="section danger-zone"><h3>Delete account</h3>
+      ${open === 'delete' ? `<form id="acc-del">
+        <p>This removes you from every calendar and deletes your shifts and events. It can't be undone.</p>
+        ${pwField('pdel', 'password', 'Type your password to confirm', 'current-password')}
+        <div id="del-err"></div>
+        <div class="actions"><button type="button" class="btn small" data-acc="close">Cancel</button><button class="btn danger-solid small">Delete forever</button></div>
+      </form>` : `<p>Removes you from all your calendars.</p><div class="actions" style="justify-content:flex-start"><button class="btn danger small" data-acc="delete">Delete my account</button></div>`}
+    </div>`, el => {
+    const pf = el.querySelector('#acc-prof');
+    pf.onsubmit = async e => {
+      e.preventDefault();
+      const kind = pf.kind.value;
+      const ch = { name: pf.name.value.trim(), color: pf.color.value, kind };
+      if (!ch.name) return toast('Add your name');
+      if (kind === 'office' && !u.recurring.length) ch.recurring = [defaultRule()];
+      if (kind === 'shift' && !u.shiftTypes.length) ch.shiftTypes = defaultShiftTypes();
+      try { await saveMe(ch); toast('Saved'); if (groupId) await refresh(true); else render(); accountDialog(); }
+      catch (err) { toast(err.message); }
+    };
+    el.querySelectorAll('[data-atype]').forEach(b => b.onclick = () => typeDialog(U.shiftTypes.find(t => t.id === b.dataset.atype), accountHours()));
+    el.querySelectorAll('[data-arule]').forEach(b => b.onclick = () => ruleDialog(U.recurring.find(r => r.id === b.dataset.arule), accountHours()));
+    el.querySelectorAll('[data-acc]').forEach(b => b.onclick = async () => {
+      const a = b.dataset.acc;
+      if (a === 'password' || a === 'delete') { accountDialog(a); el.querySelector(a === 'password' ? '#pcur' : '#pdel')?.focus(); return; }
+      if (a === 'close') return accountDialog();
+      if (a === 'signout') return signOut();
+      if (a === 'code') {
+        b.disabled = true;
+        try {
+          const { code } = await api('/me/code', {});
+          el.querySelector('#code-out').innerHTML = `<div class="code-big" aria-label="Sign-in code ${code.split('').join(' ')}">${esc(code)}</div><p class="field-hint" style="text-align:center">Works once, for 10 minutes.</p>`;
+          b.textContent = 'Get a new code';
+        } catch (err) { toast(err.message); }
+        b.disabled = false;
+      }
+    });
+    const pw = el.querySelector('#acc-pw');
+    if (pw) pw.onsubmit = async e => {
+      e.preventDefault();
+      if (pw.next.value.length < 6) return (el.querySelector('#pw-err').innerHTML = errBox('Your new password needs at least 6 characters.'));
+      try { await api('/me/password', { current: pw.current.value, next: pw.next.value }); toast('Password changed. Other phones are signed out.'); accountDialog(); }
+      catch (err) { el.querySelector('#pw-err').innerHTML = errBox(err.message); }
+    };
+    const del = el.querySelector('#acc-del');
+    if (del) del.onsubmit = async e => {
+      e.preventDefault();
+      try {
+        await api('/me/delete', { password: del.password.value });
+        dropSession(); closeDialog(); S.peek = false;
+        toast('Your account is deleted'); if (groupId) await refresh(true); render();
+      } catch (err) { el.querySelector('#del-err').innerHTML = errBox(err.message); }
+    };
+  });
+}
+
+async function signOut() {
+  try { await api('/auth/logout', {}); } catch {}
+  dropSession(); closeDialog(); S.peek = false; S.paint = undefined;
+  toast('Signed out'); render(); scrollTo(0, 0);
+}
+
+// "Already joined on another phone? Tap your name."
+function claimTapped(id) {
+  const m = S.group.members.find(x => x.id === id); if (!m) return;
+  if (U) {
+    if (m.userId && m.userId !== U.id) {
+      return openDialog(`${head(`Is this you, ${esc(m.name)}?`)}
+        <p>${esc(m.name)} already has an account. If that's you, sign out here and sign in as ${esc(m.name)}.</p>
+        <div class="actions"><button class="btn" data-close>Close</button><button class="btn primary" data-cl="signin">Sign in as ${esc(m.name)}</button></div>`, el => {
+        el.querySelector('[data-cl=signin]').onclick = async () => {
+          try { await api('/auth/logout', {}); } catch {}
+          dropSession(); startSignin('password', `Sign in as ${m.name} to use this calendar here.`);
+        };
+      });
+    }
+    return (async () => {
+      try {
+        await api(`/g/${groupId}/op`, { type: 'claimMember', memberId: m.id });
+        addCalendar(groupId, S.group.name);
+        await refresh(true); toast(`Welcome back, ${m.name}`);
+      } catch (err) { toast(err.message); refresh(true); }
+    })();
+  }
+  if (m.userId) return startSignin('password', `${m.name} has an account. Sign in to use this calendar here.`);
+  // Signed out, old spot from before accounts: make an account (or sign in) and link this spot to it.
+  openDialog(`${head(`Hi, ${esc(m.name)}`)}
+    <p>Make an account so this calendar works on all your devices. Your name and hours are already filled in.</p>
+    <div class="stack" style="margin-top:18px"><button class="btn primary block" data-cl="new">Make my account</button>
+      <button class="btn block" data-cl="signin">I already have an account</button>
+      <button class="btn quiet block" data-close>Cancel</button></div>`, el => {
+    el.querySelector('[data-cl=new]').onclick = () => { S.claim = m.id; closeDialog(); startWizard(profileFrom(m)); };
+    el.querySelector('[data-cl=signin]').onclick = () => { S.claim = m.id; startSignin('password', `Sign in and we'll link ${m.name} to your account.`); };
   });
 }
 
@@ -701,13 +1119,9 @@ $('#app').addEventListener('click', async e => {
     if (S.hidden.size >= S.group.members.length) S.hidden.delete(d.toggle);
     store.set('hidden:' + groupId, [...S.hidden]); return render();
   }
-  if (d.claim) {
-    S.me = d.claim; store.set('me:' + groupId, d.claim);
-    const m = me(); if (m && !getProfile()) saveProfile(profileFrom(m));
-    toast(`Welcome back, ${m?.name}`); return render();
-  }
+  if (d.claim) return claimTapped(d.claim);
   if (d.wiz) {
-    if (d.wiz === 'cancel' || d.wiz === 'later') { S.wiz = null; return render(); }
+    if (d.wiz === 'cancel' || d.wiz === 'later') { S.wiz = null; S.claim = null; return render(); }
     if (d.wiz === 'back') { if (S.wiz.step === 2) readStep(); S.wiz.step--; return render(); }
     if (d.wiz === 'edit') { S.wiz.step = 1; return render(); }
     if (d.wiz === 'addshift') {
@@ -716,15 +1130,21 @@ $('#app').addEventListener('click', async e => {
       S.wiz.draft.shiftTypes.push({ id: rid(), code: '', name: '', start: '09:00', end: '17:00', color: COLORS.find(c => !used.has(c)) || COLORS[0], off: false });
       render(); return [...document.querySelectorAll('.shift-edit [name=code]')].pop().focus();
     }
-    if (d.wiz === 'join') { t.disabled = true; return joinGroup(groupId, S.wiz.draft); }
+    if (d.wiz === 'join') { t.disabled = true; return joinGroup(groupId); }
   }
   if (d.rm !== undefined && S.wiz) { readStep(); S.wiz.draft.shiftTypes.splice(+d.rm, 1); return render(); }
   if ('pick' in d) return pickDialog(S.selected);
   if (d.event) return eventDialog((me().events || []).find(x => x.id === d.event));
   switch (d.act) {
     case 'start': return startWizard();
-    case 'profile': startWizard(); return;
-    case 'join-as': t.disabled = true; return joinGroup(groupId, getProfile());
+    case 'migrate': return startWizard(store.get('profile', null) || (me() ? profileFrom(me()) : null));
+    case 'migrate-later': try { sessionStorage.setItem('migrate-later', '1'); } catch {} return render();
+    case 'signin': return startSignin();
+    case 'signin-code': S.signin.mode = 'code'; S.signin.error = null; return render();
+    case 'signin-password': S.signin.mode = 'password'; S.signin.error = null; return render();
+    case 'signin-cancel': S.signin = null; S.claim = null; return render();
+    case 'account': return accountDialog();
+    case 'join-as': t.disabled = true; return joinGroup(groupId);
     case 'peek': S.peek = true; return render();
     case 'unpeek': S.peek = false; return render();
     case 'prev': S.month--; if (S.month < 0) { S.month = 11; S.year--; } return render();
@@ -779,8 +1199,33 @@ $('#app').addEventListener('touchend', e => {
   if (Math.abs(dx) > 60) $(`[data-act=${dx < 0 ? 'next' : 'prev'}]`)?.click();
 });
 
-// keep in sync with friends (but don't redraw over a form you're filling in)
-setInterval(() => !S.wiz && refresh(), 15000);
-document.addEventListener('visibilitychange', () => !S.wiz && refresh());
+// Show or hide a password, in the page or in a dialog.
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-showpw]'); if (!b) return;
+  const input = document.getElementById(b.dataset.showpw);
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-pressed', show);
+});
 
-if (groupId) { $('#app').innerHTML = '<p class="muted" style="padding:40px 4px">Loading…</p>'; refresh().then(welcome); } else render();
+// keep in sync with friends (but don't redraw over a form you're filling in)
+const idle = () => !S.wiz && !S.signin;
+setInterval(() => idle() && refresh(), 15000);
+document.addEventListener('visibilitychange', () => idle() && refresh());
+
+// Start: load the account if this phone is signed in, then the calendar or home.
+async function boot() {
+  $('#app').innerHTML = '<p class="muted" style="padding:40px 4px">Loading…</p>';
+  if (getToken()) {
+    try { U = (await api('/me')).user; }
+    catch (e) {
+      if (e.status === 401) dropSession();
+      else {
+        $('#app').innerHTML = `<section class="card" style="margin-top:20px"><h1>Can't load your account</h1><p class="muted" style="margin:8px 0 18px">${esc(e.message)}</p><button class="btn primary block" onclick="location.reload()">Try again</button></section>`;
+        return;
+      }
+    }
+  }
+  if (groupId) { await refresh(true); welcome(); } else render();
+}
+boot();

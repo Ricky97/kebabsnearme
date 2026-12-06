@@ -30,4 +30,10 @@ Open http://localhost:3000. Without a database, calendars are saved as JSON file
 
 ## Hosting
 
-It's set up for Vercel: static files in `public/`, the API in `api/index.js`, routes in `vercel.json`. Set `DATABASE_URL` (or `POSTGRES_URL`) to a Postgres database, e.g. Neon from the Vercel Marketplace. The table is created on first use.
+It's set up for Vercel: static files in `public/`, the API in `api/index.js`, routes in `vercel.json`. Set `DATABASE_URL` (or `POSTGRES_URL`) to a Postgres database, e.g. Neon from the Vercel Marketplace. The tables are created on first use.
+
+Settings (environment variables):
+
+- `DATABASE_URL`: Postgres connection string. Without it, data is saved as JSON files.
+- `DATA_DIR`: where the JSON files go when there's no database (default `./data`).
+- `ADMIN_USERS`: usernames that can open the admin page at `/admin`, comma separated, e.g. `alice,bob`. If it's empty, the first person to sign up is the admin.

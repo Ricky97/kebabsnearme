@@ -8,6 +8,10 @@
       "destination": "/api/index?route=:path*"
     },
     {
+      "source": "/admin",
+      "destination": "/admin.html"
+    },
+    {
       "source": "/g/:id",
       "destination": "/index.html"
     }
