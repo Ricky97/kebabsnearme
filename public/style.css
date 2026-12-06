@@ -164,6 +164,10 @@ button.item:hover, a.item:hover { background: #f6eee0; }
 .shift-edit label { margin-top: 10px; font-size: 14px; }
 .shift-edit .times { display: flex; gap: 8px; }
 .shift-edit .times > div { flex: 1; }
+.emoji-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; }
+.emoji-row span { font-size: 14px; color: var(--ink-soft); margin-right: 4px; }
+.emoji-row button { width: 40px; height: 40px; border-radius: 10px; font-size: 21px; line-height: 1; border: 1.5px solid var(--line); background: #fff; }
+.emoji-row button:active { background: var(--orange-soft); }
 .days { display: flex; gap: 5px; }
 .days label { margin: 0; flex: 1; }
 .days input { display: none; }

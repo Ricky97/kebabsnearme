@@ -21,6 +21,24 @@ function fg(hex) {
   const v = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= .03928 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4));
   return .2126 * v[0] + .7152 * v[1] + .0722 * v[2] > .215 ? '#2a221c' : '#fff';
 }
+// Shift codes: up to 3 letters, or an emoji.
+const EMOJI = ['☀️', '🌅', '🌙', '🦉', '🏖️', '✈️', '🤒', '🏠', '💼', '🎓'];
+const seg = new Intl.Segmenter();
+const chars = (v, n) => [...seg.segment(v)].slice(0, n).map(x => x.segment).join('');
+const emojiRow = () => `<div class="emoji-row" aria-label="Use an emoji as the code"><span>or pick</span>${EMOJI.map(e => `<button type="button" data-emoji="${e}" aria-label="Use ${e}">${e}</button>`).join('')}</div>`;
+// Fill the code box next to a tapped emoji, and keep typed codes to 3 characters.
+function wireCodes(root) {
+  root.addEventListener('click', e => {
+    const b = e.target.closest('[data-emoji]'); if (!b) return;
+    const box = b.closest('.shift-edit, form').querySelector('[name=code]');
+    box.value = b.dataset.emoji; box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  root.addEventListener('input', e => {
+    if (e.target.name !== 'code') return;
+    const v = chars(e.target.value, 3);
+    if (v !== e.target.value) e.target.value = v;
+  });
+}
 const ink = c => `--c:${c};--fg:${fg(c)}`;
 
 function toast(msg) {
@@ -274,9 +292,10 @@ function renderWizard() {
     if (d.kind === 'shift') {
       inner = `<h1>Set your shift times</h1><p class="lede">Check these match your roster. You'll mark which days you work in the next step.</p>
         ${d.shiftTypes.map((t, i) => `<div class="shift-edit" data-i="${i}">
-          <div class="top"><div style="width:76px"><label>Code</label><input name="code" value="${esc(t.code)}" maxlength="3" required></div>
+          <div class="top"><div style="width:76px"><label>Code</label><input name="code" value="${esc(t.code)}" maxlength="12" required></div>
             <div class="grow"><label>Name</label><input name="sname" value="${esc(t.name)}" maxlength="30" required></div>
             <button type="button" class="icon-btn" data-rm="${i}" aria-label="Remove ${esc(t.name)}">✕</button></div>
+          ${emojiRow()}
           <div class="times" ${t.start ? '' : 'hidden'}><div><label>Starts</label><input type="time" name="start" value="${t.start || '09:00'}"></div><div><label>Ends</label><input type="time" name="end" value="${t.end || '17:00'}"></div></div>
           <label class="check"><input type="checkbox" name="allday" ${t.start ? '' : 'checked'}> All day</label>
           <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> A day off (leave, holiday)</label>
@@ -465,6 +484,7 @@ function openDialog(html, mount) {
   mount?.($('#dlg-body'));
 }
 const closeDialog = () => dlg.close();
+wireCodes($('#app')); wireCodes(dlg);
 dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close]')) closeDialog(); });
 const head = title => `<div class="dlg-head"><h2>${title}</h2><button class="icon-btn" data-close aria-label="Close">✕</button></div>`;
 
@@ -511,8 +531,9 @@ function typeDialog(t) {
   const allDay = !t.start;
   openDialog(`${head(isNew ? 'New shift' : 'Edit shift')}
     <form id="tf">
-      <div class="row"><div style="width:90px"><label for="tc">Code</label><input id="tc" name="code" value="${esc(t.code)}" maxlength="3" placeholder="N" required></div>
+      <div class="row"><div style="width:90px"><label for="tc">Code</label><input id="tc" name="code" value="${esc(t.code)}" maxlength="12" placeholder="N" required></div>
       <div class="grow"><label for="tn">Name</label><input id="tn" name="name" value="${esc(t.name)}" maxlength="30" placeholder="Night" required></div></div>
+      ${emojiRow()}
       <div class="row" id="times" ${allDay ? 'hidden' : ''}><div class="grow"><label for="ts">Starts</label><input id="ts" type="time" name="start" value="${t.start || '09:00'}"></div><div class="grow"><label for="te">Ends</label><input id="te" type="time" name="end" value="${t.end || '17:00'}"></div></div>
       <label class="check"><input type="checkbox" name="allday" ${allDay ? 'checked' : ''}> All day</label>
       <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> A day off (leave, holiday)</label>

@@ -69,6 +69,9 @@ function postgresStorage(url) {
 
 // ---------- validation helpers ----------
 const str = (v, max = 40) => String(v ?? '').trim().slice(0, max);
+// Keep up to n visible characters, so an emoji like 🏖️ isn't cut in half.
+const seg = new Intl.Segmenter();
+const chars = (v, n) => [...seg.segment(String(v ?? '').trim())].slice(0, n).map(x => x.segment).join('');
 const color = v => (/^#[0-9a-fA-F]{6}$/.test(v) ? v : '#2e4a6b');
 const time = (v, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : d);
 const date = v => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
@@ -86,7 +89,7 @@ function cleanShiftType(t) {
   const allDay = !t.start || !t.end;
   return {
     id: ID_RE.test(t.id || '') || /^[A-Za-z0-9]{6}$/.test(t.id || '') ? t.id : newId(6),
-    code: str(t.code, 3).toUpperCase() || '?',
+    code: chars(t.code, 3).toUpperCase() || '?',
     name: str(t.name, 30) || 'Shift',
     start: allDay ? '' : time(t.start, '09:00'),
     end: allDay ? '' : time(t.end, '17:00'),
