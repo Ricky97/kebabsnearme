@@ -112,6 +112,24 @@ function cleanRule(r) {
   };
 }
 
+// Life events: a dinner, a birthday, a trip. Private ones are stored as "Busy";
+// the real title only stays on the owner's phone.
+function cleanEvent(e) {
+  const d = date(e.date) || new Date().toISOString().slice(0, 10);
+  const until = date(e.until);
+  const timed = e.start && e.end;
+  return {
+    id: /^[A-Za-z0-9]{6,32}$/.test(e.id || '') ? e.id : newId(6),
+    title: e.private ? 'Busy' : (str(e.title, 60) || 'Event'),
+    date: d,
+    until: until && until > d ? until : '',
+    start: timed ? time(e.start, '') : '',
+    end: timed ? time(e.end, '') : '',
+    busy: !!e.busy,
+    private: !!e.private,
+  };
+}
+
 // ---------- operations ----------
 function member(g, id) {
   const m = g.members.find(m => m.id === id);
@@ -130,7 +148,7 @@ function apply(g, op) {
         kind: ['shift', 'office', 'none'].includes(op.kind) ? op.kind : 'shift',
         shiftTypes: Array.isArray(op.shiftTypes) && op.shiftTypes.length ? op.shiftTypes.slice(0, 12).map(cleanShiftType) : defaultShiftTypes(),
         recurring: Array.isArray(op.recurring) ? op.recurring.slice(0, 10).map(cleanRule) : [],
-        shifts: {},
+        shifts: {}, events: [],
       };
       if (op.kind === 'office' && !m.recurring.length) m.recurring.push(cleanRule({ label: 'Work' }));
       g.members.push(m);
@@ -173,6 +191,21 @@ function apply(g, op) {
       const i = m.recurring.findIndex(x => x.id === r.id);
       if (i >= 0) m.recurring[i] = r;
       else if (m.recurring.length < 10) m.recurring.push(r);
+      break;
+    }
+    case 'saveEvent': {
+      const m = member(g, op.memberId);
+      m.events ||= [];
+      const ev = cleanEvent(op.event || {});
+      const i = m.events.findIndex(x => x.id === ev.id);
+      if (i >= 0) m.events[i] = ev;
+      else if (m.events.length < 500) m.events.push(ev);
+      else throw new Error('Too many events. Delete some old ones first.');
+      return ev.id;
+    }
+    case 'deleteEvent': {
+      const m = member(g, op.memberId);
+      m.events = (m.events || []).filter(x => x.id !== op.eventId);
       break;
     }
     case 'deleteRule': {

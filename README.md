@@ -14,6 +14,7 @@ Once you're in:
 
 - **Just me / Everyone.** Just me shows only your own calendar with big shift codes and monthly totals. Everyone shows the whole group; tap names to hide people.
 - **Mark my shifts.** Pick a shift, then tap or drag across the days. Tap a day again to clear it. A shift on a day (like Leave) replaces your regular hours for that day.
+- **Life events.** Tap a day, then **+ Event** for dinners, birthdays, appointments or trips (use "Until" for more than one day). Tick "I'm not free" to show as busy. Private events show as "Busy" to friends, and the details stay on your phone only.
 - **Who's free.** Tap any day to see what everyone has on and who's free.
 - **New phone?** Open the link and tap your name under "Already joined on another phone?".
 

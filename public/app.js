@@ -78,7 +78,15 @@ function entries(m, ds) {
     color: m.color, off: false, kind: 'rule',
   }));
 }
-const isFree = (m, ds) => entries(m, ds).every(e => e.off);
+// Life events on a day (all-day first, then by start time). Multi-day events cover every day up to "until".
+const eventsOn = (m, ds) => (m.events || []).filter(e => e.date <= ds && ds <= (e.until || e.date))
+  .sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+const isFree = (m, ds) => entries(m, ds).every(e => e.off) && !eventsOn(m, ds).some(e => e.busy);
+// Private event titles never leave this phone; friends (and your other phones) see "Busy".
+const secrets = () => store.get('secrets', {});
+const evTitle = (m, e) => (e.private && m.id === S.me ? secrets()[e.id] || 'Busy' : e.title);
+const evTime = e => (e.start ? `${e.start}–${e.end}` : 'All day');
+const fmtDay = ds => parse(ds).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 const hours = e => (e.start && e.end ? `${e.start}–${e.end}` : 'All day');
 // 09:00–17:30 -> 9–17:30, to fit in a calendar cell
 const shortHours = e => [e.start, e.end].map(t => t.replace(/^0/, '').replace(/:00$/, '')).join('–');
@@ -384,10 +392,15 @@ function renderCalendar() {
       if (e) inner = e.kind === 'rule'
         ? `<div class="big hrs" style="${ink(e.color)}" title="${esc(e.name)} ${esc(hours(e))}">${shortHours(e)}</div>`
         : `<div class="big ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</div>`;
+      const evs = painting ? [] : eventsOn(single, ds);
+      inner += evs.slice(0, 2).map(ev => `<span class="ev">${esc(evTitle(single, ev))}</span>`).join('') + (evs.length > 2 ? `<span class="more">+${evs.length - 2}</span>` : '');
     } else {
       const pills = [];
       for (const m of visible) for (const e of entries(m, ds)) {
         pills.push(`<span class="pill ${e.off ? 'offday' : ''}" style="--c:${m.color}">${esc(short[m.id])} ${esc(e.kind === 'rule' ? e.name.slice(0, 1).toUpperCase() : e.code)}</span>`);
+      }
+      for (const m of visible) for (const ev of eventsOn(m, ds)) {
+        pills.push(`<span class="pill evp" style="--c:${m.color}">${esc(short[m.id])} ${esc(evTitle(m, ev))}</span>`);
       }
       inner = `<div class="pills">${pills.slice(0, 4).join('')}${pills.length > 4 ? `<span class="more">+${pills.length - 4}</span>` : ''}</div>`;
     }
@@ -420,7 +433,12 @@ function renderCalendar() {
     const who = visible.length > 1 ? `${esc(m.name)} · ` : '';
     const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span><div class="grow"><div class="name">${esc(e.name)}</div><div class="meta">${who}${esc(hours(e))}</div></div>`).join('')
       : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow"><div class="name">Free</div><div class="meta">${esc(m.name)}</div></div>`;
-    return `<${mine ? 'button data-pick' : 'div'} class="item">${body}${mine ? '<span class="go">Change ›</span>' : ''}</${mine ? 'button' : 'div'}>`;
+    const evRows = eventsOn(m, S.selected).map(ev => {
+      const tag = mine ? 'button' : 'div';
+      const extra = [ev.until ? `until ${fmtDay(ev.until)}` : '', ev.busy ? 'not free' : '', ev.private && mine ? '🔒 only you see this' : ''].filter(Boolean).join(' · ');
+      return `<${tag} class="item" ${mine ? `data-event="${ev.id}"` : ''}><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'Day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div>${mine ? '<span class="go">Edit ›</span>' : ''}</${tag}>`;
+    }).join('');
+    return `<${mine ? 'button data-pick' : 'div'} class="item">${body}${mine ? '<span class="go">Change ›</span>' : ''}</${mine ? 'button' : 'div'}>${evRows}`;
   }).join('');
 
   // bottom bar
@@ -458,7 +476,7 @@ function renderCalendar() {
       ${tally ? `<div class="tallies"><span>${MONTHS[S.month]} totals</span>${tally}</div>` : ''}
     </section>
     ${painting ? '' : `<section class="card">
-      <div class="day-head"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h2><span class="muted small">${when}</span></div>
+      <div class="day-head"><div class="grow"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h2><span class="muted small">${when}</span></div>${you ? '<button class="btn small" data-act="add-event">+ Event</button>' : ''}</div>
       ${freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
       <div class="list">${rows || `<div class="empty">No one here yet. Tap Invite to send the link to your friends.</div>`}</div>
     </section>`}
@@ -583,6 +601,52 @@ function ruleDialog(r) {
   });
 }
 
+const EV_EMOJI = ['🎂', '🍽️', '🎉', '🩺', '✈️', '🏋️', '⚽', '🎬', '💍', '📚'];
+function eventDialog(ev) {
+  const m = me();
+  const isNew = !ev;
+  ev = ev || { id: rid(), title: '', date: S.selected, until: '', start: '18:00', end: '20:00', busy: false, private: false };
+  const title = isNew ? '' : evTitle(m, ev);
+  openDialog(`${head(isNew ? 'New event' : 'Edit event')}
+    <form id="ef">
+      <label for="et">What's on?</label><input id="et" name="title" value="${esc(title)}" maxlength="60" placeholder="e.g. Sam's birthday" required>
+      <div class="emoji-row"><span>add</span>${EV_EMOJI.map(e => `<button type="button" data-ev-emoji="${e}" aria-label="Add ${e}">${e}</button>`).join('')}</div>
+      <div class="row"><div class="grow"><label for="ed">Date</label><input id="ed" type="date" name="date" value="${ev.date}" required></div>
+        <div class="grow"><label for="eu">Until (optional)</label><input id="eu" type="date" name="until" value="${ev.until}"></div></div>
+      <div class="row" id="etimes" ${ev.start || isNew ? '' : 'hidden'}><div class="grow"><label for="es">Starts</label><input id="es" type="time" name="start" value="${ev.start || '18:00'}"></div><div class="grow"><label for="ee">Ends</label><input id="ee" type="time" name="end" value="${ev.end || '20:00'}"></div></div>
+      <label class="check"><input type="checkbox" name="allday" ${ev.start || isNew ? '' : 'checked'}> All day</label>
+      <label class="check"><input type="checkbox" name="busy" ${ev.busy ? 'checked' : ''}> I'm not free (show me as busy)</label>
+      <label class="check"><input type="checkbox" name="private" ${ev.private ? 'checked' : ''}> Private. Friends just see "Busy"</label>
+      <p class="field-hint" id="privnote" ${ev.private ? '' : 'hidden'}>The details stay on this phone only.</p>
+      <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
+    </form>`, el => {
+    const f = el.querySelector('#ef');
+    let busyTouched = !isNew;
+    f.busy.onchange = () => { busyTouched = true; };
+    f.allday.onchange = () => { el.querySelector('#etimes').hidden = f.allday.checked; if (!busyTouched) f.busy.checked = f.allday.checked; };
+    f.private.onchange = () => { el.querySelector('#privnote').hidden = !f.private.checked; };
+    el.querySelectorAll('[data-ev-emoji]').forEach(b => b.onclick = () => {
+      const rest = f.title.value.replace(new RegExp('^(' + EV_EMOJI.join('|') + ')\\s*'), '');
+      f.title.value = `${b.dataset.evEmoji} ${rest}`; f.title.focus();
+    });
+    el.querySelector('[data-del]')?.addEventListener('click', async () => {
+      if (!confirm(`Delete "${title}"?`)) return;
+      const sec = secrets(); delete sec[ev.id]; store.set('secrets', sec);
+      closeDialog(); await op({ type: 'deleteEvent', memberId: m.id, eventId: ev.id });
+    });
+    f.onsubmit = async e => {
+      e.preventDefault();
+      if (f.until.value && f.until.value < f.date.value) return toast('"Until" must be after the start date');
+      const priv = f.private.checked, sec = secrets();
+      if (priv) sec[ev.id] = f.title.value.trim(); else delete sec[ev.id];
+      store.set('secrets', sec);
+      closeDialog();
+      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, busy: f.busy.checked, private: priv } });
+      toast('Saved');
+    };
+  });
+}
+
 function pickDialog(ds) {
   const m = me();
   openDialog(`${head(parse(ds).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }))}
@@ -656,6 +720,7 @@ $('#app').addEventListener('click', async e => {
   }
   if (d.rm !== undefined && S.wiz) { readStep(); S.wiz.draft.shiftTypes.splice(+d.rm, 1); return render(); }
   if ('pick' in d) return pickDialog(S.selected);
+  if (d.event) return eventDialog((me().events || []).find(x => x.id === d.event));
   switch (d.act) {
     case 'start': return startWizard();
     case 'profile': startWizard(); return;
@@ -667,6 +732,7 @@ $('#app').addEventListener('click', async e => {
     case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); return render();
     case 'edit': S.paint = me().shiftTypes[0]?.id ?? null; S.year = parse(S.selected).getFullYear(); S.month = parse(S.selected).getMonth(); return render();
     case 'done': S.paint = undefined; toast('Saved'); return render();
+    case 'add-event': return eventDialog();
     case 'me': return meDialog();
     case 'group': return groupDialog();
     case 'share': return share();
