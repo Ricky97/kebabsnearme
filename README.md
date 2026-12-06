@@ -4,12 +4,18 @@ A simple shared calendar for a group of friends. Shift workers mark their day, a
 
 ## How it works
 
-- **Create a calendar**, then tap **Share** to send the link to your friends. No accounts or sign up. Anyone with the link can view it and add themselves, so keep it in the group.
-- **Add yourself.** Pick "Shifts", "Set hours" or "Not working". This is remembered on your phone.
-- **Your shifts.** Everyone starts with Day (07–15), Afternoon (15–23), Night (23–07) and Leave. Change the names, codes, times and colours to match your roster, or add your own (e.g. `EVE`, `PDL`, `T`).
-- **Fill in your roster.** Tap *Edit my shifts*, pick a shift, then tap the days. Tap a day again to clear it.
-- **Regular hours.** For office workers: e.g. Mon–Fri 9–5, every week or every 2 weeks. Marking a shift on a day (like Leave) replaces your regular hours for that day.
-- **Who's free.** Tap any day to see what everyone has on and who's free. Tap names at the top to show or hide people. Show just one person to see their roster in big codes.
+No accounts or sign up. Getting set up takes three steps:
+
+1. **Create your profile.** Name, colour, and whether you work shifts, set hours, or aren't working. It's saved on your phone and reused for every calendar you join.
+2. **Set your working hours.** Shift workers check their shift times (Day, Afternoon, Night, Leave, or add your own). Office workers set their days and hours once.
+3. **Join a shared calendar.** Start a new one and tap **Invite** to send the link, or open a link a friend sent you. Anyone with the link can view and join, so keep it in the group.
+
+Once you're in:
+
+- **Just me / Everyone.** Just me shows only your own calendar with big shift codes and monthly totals. Everyone shows the whole group; tap names to hide people.
+- **Mark my shifts.** Pick a shift, then tap or drag across the days. Tap a day again to clear it. A shift on a day (like Leave) replaces your regular hours for that day.
+- **Who's free.** Tap any day to see what everyone has on and who's free.
+- **New phone?** Open the link and tap your name under "Already joined on another phone?".
 
 ## Run it locally
 

@@ -69,16 +69,16 @@ function postgresStorage(url) {
 
 // ---------- validation helpers ----------
 const str = (v, max = 40) => String(v ?? '').trim().slice(0, max);
-const color = v => (/^#[0-9a-fA-F]{6}$/.test(v) ? v : '#3b82f6');
+const color = v => (/^#[0-9a-fA-F]{6}$/.test(v) ? v : '#2e4a6b');
 const time = (v, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : d);
 const date = v => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 
 function defaultShiftTypes() {
   return [
-    { id: newId(6), code: 'D', name: 'Day', start: '07:00', end: '15:00', color: '#f59e0b', off: false },
-    { id: newId(6), code: 'A', name: 'Afternoon', start: '15:00', end: '23:00', color: '#f97316', off: false },
-    { id: newId(6), code: 'N', name: 'Night', start: '23:00', end: '07:00', color: '#2563eb', off: false },
-    { id: newId(6), code: 'L', name: 'Leave', start: '', end: '', color: '#16a34a', off: true },
+    { id: newId(6), code: 'D', name: 'Day', start: '07:00', end: '15:00', color: '#e0a73a', off: false },
+    { id: newId(6), code: 'A', name: 'Afternoon', start: '15:00', end: '23:00', color: '#d9703c', off: false },
+    { id: newId(6), code: 'N', name: 'Night', start: '23:00', end: '07:00', color: '#2e4a6b', off: false },
+    { id: newId(6), code: 'L', name: 'Leave', start: '', end: '', color: '#2f7d79', off: true },
   ];
 }
 
@@ -124,9 +124,12 @@ function apply(g, op) {
       if (g.members.length >= 30) throw new Error('Group is full');
       const m = {
         id: newId(8), name: str(op.name, 24) || 'Friend', color: color(op.color),
-        shiftTypes: defaultShiftTypes(), recurring: [], shifts: {},
+        kind: ['shift', 'office', 'none'].includes(op.kind) ? op.kind : 'shift',
+        shiftTypes: Array.isArray(op.shiftTypes) && op.shiftTypes.length ? op.shiftTypes.slice(0, 12).map(cleanShiftType) : defaultShiftTypes(),
+        recurring: Array.isArray(op.recurring) ? op.recurring.slice(0, 10).map(cleanRule) : [],
+        shifts: {},
       };
-      if (op.kind === 'office') m.recurring.push(cleanRule({ label: 'Work' }));
+      if (op.kind === 'office' && !m.recurring.length) m.recurring.push(cleanRule({ label: 'Work' }));
       g.members.push(m);
       return m.id;
     }
