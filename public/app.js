@@ -142,18 +142,30 @@ function ruleOn(r, ds, dow) {
 }
 
 // What a member has on a given day. A shift set on a day replaces their recurring schedule.
+// A holiday replaces both, and someone with more than one workplace can have one shift at each.
+const shiftIds = (m, ds) => [].concat(m.shifts[ds] || []);
+const holidayOn = (m, ds) => (m.holidays || []).find(h => h.from <= ds && ds <= h.to);
+const placeName = (m, id) => (id && (m.places || []).find(p => p.id === id)?.name) || '';
+const withPlace = (m, name, placeId) => (placeName(m, placeId) ? `${name} · ${placeName(m, placeId)}` : name);
+const HOLIDAY = { code: '🏖️', color: '#5b8fb9' };
 function entries(m, ds) {
-  const tid = m.shifts[ds];
-  if (tid) {
-    const t = m.shiftTypes.find(t => t.id === tid);
-    if (t) return [{ ...t, kind: 'shift' }];
-  }
+  const h = holidayOn(m, ds);
+  if (h) return [{ ...HOLIDAY, name: h.title || 'Holiday', start: '', end: '', off: true, kind: 'holiday', holiday: h }];
+  const ts = shiftIds(m, ds).map(id => m.shiftTypes.find(t => t.id === id)).filter(Boolean);
+  if (ts.length) return ts.map(t => ({ ...t, name: withPlace(m, t.name, t.placeId), kind: 'shift' }));
   const dow = parse(ds).getDay();
   return m.recurring.filter(r => ruleOn(r, ds, dow)).map(r => ({
-    code: r.label.slice(0, 4), name: r.label, start: r.start, end: r.end,
+    code: r.label.slice(0, 4), name: withPlace(m, r.label, r.placeId), start: r.start, end: r.end,
     color: m.color, off: false, kind: 'rule',
   }));
 }
+// Same rule as the server: a shift replaces any other at the same workplace; a day off replaces everything.
+function mergeShift(m, ids, typeId) {
+  const t = m.shiftTypes.find(x => x.id === typeId); if (!t) return ids;
+  const keep = t.off ? [] : ids.filter(id => { const o = m.shiftTypes.find(x => x.id === id); return o && !o.off && (o.placeId || '') !== (t.placeId || ''); });
+  return [...keep, t.id];
+}
+const putShifts = (m, ds, ids) => { if (!ids.length) delete m.shifts[ds]; else m.shifts[ds] = ids.length === 1 ? ids[0] : ids; };
 // ---------- life events, including repeats ----------
 const addDays = (ds, n) => { const d = parse(ds); d.setDate(d.getDate() + n); return ymd(d); };
 const diffDays = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
@@ -203,7 +215,7 @@ function dayItems(m, ds) {
   }
   return { allDay, timed };
 }
-const isFree = (m, ds) => entries(m, ds).every(e => e.off) && !eventsOn(m, ds).some(e => e.busy);
+const isFree = (m, ds) => !holidayOn(m, ds) && entries(m, ds).every(e => e.off) && !eventsOn(m, ds).some(e => e.busy);
 // Private event titles are saved on your account (or this phone if signed out); friends see "Busy".
 const secrets = () => (U ? U.secrets || {} : store.get('secrets', {}));
 async function setSecret(id, title) {
@@ -244,9 +256,9 @@ const defaultRule = () => ({ id: rid(), label: 'Work', days: [1, 2, 3, 4, 5], st
 const getProfile = () => U || store.get('profile', null);
 function profileFrom(m) {
   const kind = m.kind || (m.recurring.length ? 'office' : 'shift');
-  return { name: m.name, color: m.color, kind, shiftTypes: m.shiftTypes, recurring: m.recurring };
+  return { name: m.name, color: m.color, kind, shiftTypes: m.shiftTypes, recurring: m.recurring, places: m.places || [], holidays: m.holidays || [] };
 }
-const HOURS_OPS = ['saveShiftType', 'deleteShiftType', 'saveRule', 'deleteRule'];
+const HOURS_OPS = ['saveShiftType', 'deleteShiftType', 'saveRule', 'deleteRule', 'savePlaces', 'saveHoliday', 'deleteHoliday'];
 
 // ---------- state ----------
 const groupId = (location.pathname.match(/^\/g\/([A-Za-z0-9]+)/) || [])[1];
@@ -283,7 +295,7 @@ async function op(body) {
       const m = me();
       // Keep the account's hours in step, so the next calendar you join starts with them.
       if (m && body.memberId === m.id && HOURS_OPS.includes(body.type)) {
-        if (U) saveMe({ shiftTypes: m.shiftTypes, recurring: m.recurring }).catch(() => {});
+        if (U) saveMe({ shiftTypes: m.shiftTypes, recurring: m.recurring, places: m.places || [], holidays: m.holidays || [] }).catch(() => {});
         else if (store.get('profile', null)) store.set('profile', profileFrom(m));
       }
       render();
@@ -406,7 +418,7 @@ async function joinGroup(id) {
   const p = getProfile();
   if (!p) return startWizard();
   try {
-    const { result } = await api(`/g/${id}/op`, { type: 'addMember', name: p.name, color: p.color, kind: p.kind, shiftTypes: p.shiftTypes, recurring: p.recurring });
+    const { result } = await api(`/g/${id}/op`, { type: 'addMember', name: p.name, color: p.color, kind: p.kind, shiftTypes: p.shiftTypes, recurring: p.recurring, places: p.places, holidays: p.holidays });
     if (!U) store.set('me:' + id, result);
     store.set('view:' + id, 'me');
     store.set('fresh:' + id, true);
@@ -671,7 +683,7 @@ function readStep() {
 }
 
 // ---------- calendar ----------
-const MODES = [['month', 'Month'], ['week', 'Week'], ['day', 'Day'], ['list', 'List']];
+const MODES = [['month', 'Month'], ['week', 'Week'], ['day', 'Day'], ['list', 'List'], ['hols', 'Away']];
 const HOUR = 44; // px per hour in the week and day views
 const weekOf = ds => { const d = mondayOf(ds); return [...Array(7)].map((_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return ymd(x); }); };
 // Everything you can tap in the week, day and list views, by index (rebuilt each render).
@@ -691,6 +703,7 @@ function renderCalendar() {
   let body = '', title = '';
   if (mode === 'month') { ({ body, title } = monthView(g, visible, single, painting, short)); }
   else if (mode === 'week' || mode === 'day') { ({ body, title } = timeView(mode === 'week' ? weekOf(S.selected) : [S.selected], visible, short)); }
+  else if (mode === 'hols') ({ body, title } = holidaysView(visible));
   else ({ body, title } = listView(visible));
 
   // day panel
@@ -747,9 +760,9 @@ function renderCalendar() {
       ${painting ? '' : `<div class="modes" role="group" aria-label="Calendar view">${MODES.map(([k, n]) => `<button data-mode="${k}" aria-pressed="${mode === k}">${n}</button>`).join('')}</div>`}
       <div class="month-row">
         <h1 class="grow ${mode === 'month' ? '' : 'short'}">${title}</h1>
-        <button class="nav" data-act="prev" aria-label="Back">‹</button>
+        ${mode === 'hols' ? '' : `<button class="nav" data-act="prev" aria-label="Back">‹</button>
         <button class="nav today-btn" data-act="today">Today</button>
-        <button class="nav" data-act="next" aria-label="Forward">›</button>
+        <button class="nav" data-act="next" aria-label="Forward">›</button>`}
       </div>
       ${!painting && view === 'all' && g.members.length > 1 ? `<div class="chips">${g.members.map(m => `<button class="chip ${S.hidden.has(m.id) ? 'off' : ''}" data-toggle="${m.id}" aria-pressed="${!S.hidden.has(m.id)}"><span class="dot" style="--c:${m.color}"></span>${esc(m.name)}</button>`).join('')}</div>` : ''}
       ${mode === 'day' && freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
@@ -789,10 +802,10 @@ function monthView(g, visible, single, painting, short) {
     const cls = ['cell', d.getMonth() !== S.month && 'other', ds === today() && 'today', ds === S.selected && !painting && 'sel'].filter(Boolean).join(' ');
     let inner = '';
     if (single) {
-      const e = entries(single, ds)[0];
-      if (e) inner = e.kind === 'rule'
-        ? `<div class="big hrs" style="${ink(e.color)}" title="${esc(e.name)} ${esc(hours(e))}">${shortHours(e)}</div>`
-        : `<div class="big ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</div>`;
+      const es = entries(single, ds), two = es.length > 1 ? ' half' : '';
+      inner = es.slice(0, 2).map(e => e.kind === 'rule'
+        ? `<div class="big hrs${two}" style="${ink(e.color)}" title="${esc(e.name)} ${esc(hours(e))}">${shortHours(e)}</div>`
+        : `<div class="big ${e.off ? 'offday' : ''}${two}" style="${ink(e.color)}">${esc(e.code)}</div>`).join('');
       const evs = painting ? [] : eventsOn(single, ds);
       inner += evs.slice(0, 2).map(ev => `<span class="ev">${esc(evTitle(single, ev))}</span>`).join('') + (evs.length > 2 ? `<span class="more">+${evs.length - 2}</span>` : '');
     } else {
@@ -929,6 +942,7 @@ const calendarHours = () => {
     delType: t => op({ type: 'deleteShiftType', memberId: m.id, typeId: t.id }),
     saveRule: r => op({ type: 'saveRule', memberId: m.id, rule: r }),
     delRule: r => op({ type: 'deleteRule', memberId: m.id, ruleId: r.id }),
+    savePlaces: places => op({ type: 'savePlaces', memberId: m.id, places }),
   };
 };
 const accountHours = () => {
@@ -940,6 +954,7 @@ const accountHours = () => {
     delType: t => save({ shiftTypes: U.shiftTypes.filter(x => x.id !== t.id) }),
     saveRule: r => save({ recurring: upsert(U.recurring, r) }),
     delRule: r => save({ recurring: U.recurring.filter(x => x.id !== r.id) }),
+    savePlaces: places => save({ places }),
   };
 };
 
@@ -947,8 +962,18 @@ function meDialog() {
   const m = me(); if (!m) return;
   const shifts = `<div class="section"><h3>My shifts</h3>
       <p>What each shift means for you.</p>
-      <div class="list">${m.shiftTypes.map(t => `<button class="item" data-type="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="${ink(t.color)}">${esc(t.code)}</span><div class="grow"><div class="name">${esc(t.name)}</div><div class="meta">${esc(hours(t))}${t.off ? ' · day off' : ''}</div></div><span class="go">Edit ›</span></button>`).join('')}</div>
+      <div class="list">${m.shiftTypes.map(t => `<button class="item" data-type="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="${ink(t.color)}">${esc(t.code)}</span><div class="grow"><div class="name">${esc(t.name)}</div><div class="meta">${esc(hours(t))}${t.off ? ' · day off' : ''}${placeName(m, t.placeId) ? ' · ' + esc(placeName(m, t.placeId)) : ''}</div></div><span class="go">Edit ›</span></button>`).join('')}</div>
       <div class="actions"><button class="btn small" data-type="">+ Add shift</button></div>
+    </div>`;
+  const upcoming = (m.holidays || []).filter(h => h.to >= today());
+  const away = `<div class="section"><h3>Holidays</h3>
+      <p>Time away. Your shifts and regular hours are hidden for those days, and everyone can see you're away.</p>
+      <div class="list">${upcoming.map(h => `<button class="item" data-hol="${h.id}"><span class="badge offday" style="${ink(HOLIDAY.color)}">${HOLIDAY.code}</span><div class="grow"><div class="name">${esc(h.title || 'Holiday')}</div><div class="meta">${esc(holRange(h))}</div></div><span class="go">Edit ›</span></button>`).join('') || '<div class="empty">None coming up</div>'}</div>
+      <div class="actions"><button class="btn small" data-hol="">+ Add holiday</button></div>
+    </div>
+    <div class="section"><h3>Workplaces</h3>
+      <p>${(m.places || []).length ? esc(m.places.map(p => p.name).join(', ')) : 'Work at more than one place? Add your workplaces and pick one on each shift.'}</p>
+      <div class="actions"><button class="btn small" data-places>${(m.places || []).length ? 'Edit workplaces' : '+ Add workplaces'}</button></div>
     </div>`;
   const regular = `<div class="section"><h3>Regular hours</h3>
       <p>For a set weekly schedule, like office hours. A shift on a day replaces these.</p>
@@ -965,6 +990,7 @@ function meDialog() {
       <div class="actions"><button class="btn small">Save</button></div>
     </form>`}
     ${isShifty(m) ? shifts + regular : regular + shifts}
+    ${away}
     <div class="actions" style="justify-content:space-between;margin-top:30px">
       ${U ? '<span></span>' : '<button class="btn quiet small" data-act-dlg="switch">Not you?</button>'}
       <button class="btn danger small" data-act-dlg="leave">Leave this calendar</button>
@@ -978,6 +1004,8 @@ function meDialog() {
     };
     el.querySelectorAll('[data-type]').forEach(b => b.onclick = () => typeDialog(m.shiftTypes.find(t => t.id === b.dataset.type), calendarHours()));
     el.querySelectorAll('[data-rule]').forEach(b => b.onclick = () => ruleDialog(m.recurring.find(r => r.id === b.dataset.rule), calendarHours()));
+    el.querySelectorAll('[data-hol]').forEach(b => b.onclick = () => holidayDialog((m.holidays || []).find(h => h.id === b.dataset.hol), {}, meDialog));
+    el.querySelector('[data-places]').onclick = () => placesDialog(calendarHours());
     el.querySelector('[data-act-dlg=account]')?.addEventListener('click', () => accountDialog());
     el.querySelector('[data-act-dlg=migrate]')?.addEventListener('click', () => { closeDialog(); startWizard(store.get('profile', null) || profileFrom(m)); });
     el.querySelector('[data-act-dlg=switch]')?.addEventListener('click', () => { S.me = null; store.set('me:' + groupId, null); closeDialog(); render(); });
@@ -988,6 +1016,28 @@ function meDialog() {
       S.me = null; store.set('me:' + groupId, null); closeDialog(); render();
     };
   });
+}
+
+const placeSelect = (m, cur) => ((m.places || []).length ? `<label for="tpl">Workplace</label><select id="tpl" name="place"><option value="">Not set</option>${m.places.map(p => `<option value="${p.id}" ${p.id === cur ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : '');
+
+// Workplaces: name them once, then pick one on each shift.
+function placesDialog(ctx = calendarHours()) {
+  const places = (ctx.m.places || []).map(p => ({ ...p }));
+  const draw = () => openDialog(`${head('Workplaces')}
+    <p>Work at more than one place? Add them here, then pick the workplace on each shift. You can have one shift at each workplace on the same day.</p>
+    <div class="list">${places.map((p, i) => `<div class="item"><input value="${esc(p.name)}" data-pname="${i}" maxlength="30" aria-label="Workplace name"><button class="icon-btn" data-prm="${i}" aria-label="Remove ${esc(p.name)}">✕</button></div>`).join('') || '<div class="empty">None yet</div>'}</div>
+    <form id="pf" class="row" style="margin-top:12px"><input name="n" placeholder="e.g. Hospital, Café" maxlength="30" ${places.length >= 6 ? 'disabled' : ''}><button class="btn small" ${places.length >= 6 ? 'disabled' : ''}>Add</button></form>
+    <div class="actions"><button class="btn" data-back>Back</button><button class="btn primary" data-save>Save</button></div>`, el => {
+    el.querySelectorAll('[data-pname]').forEach(i => i.oninput = () => { places[+i.dataset.pname].name = i.value; });
+    el.querySelectorAll('[data-prm]').forEach(b => b.onclick = () => { places.splice(+b.dataset.prm, 1); draw(); });
+    el.querySelector('#pf').onsubmit = e => { e.preventDefault(); const n = e.target.n.value.trim(); if (n) { places.push({ id: rid(), name: n }); draw(); el.querySelector('#pf [name=n]')?.focus(); } };
+    el.querySelector('[data-back]').onclick = ctx.back;
+    el.querySelector('[data-save]').onclick = async () => {
+      const n = el.querySelector('#pf [name=n]').value.trim(); if (n) places.push({ id: rid(), name: n });
+      await ctx.savePlaces(places.filter(p => p.name.trim())); toast('Saved'); ctx.back();
+    };
+  });
+  draw();
 }
 
 function typeDialog(t, ctx = calendarHours()) {
@@ -1002,6 +1052,7 @@ function typeDialog(t, ctx = calendarHours()) {
       <div class="row" id="times" ${allDay ? 'hidden' : ''}><div class="grow"><label for="ts">Starts</label><input id="ts" type="time" name="start" value="${t.start || '09:00'}"></div><div class="grow"><label for="te">Ends</label><input id="te" type="time" name="end" value="${t.end || '17:00'}"></div></div>
       <div class="checks"><label class="check"><input type="checkbox" name="allday" ${allDay ? 'checked' : ''}> All day</label>
       <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> Day off</label></div>
+      ${placeSelect(ctx.m, t.placeId)}
       <label>Colour</label>${colorPicker('color', t.color)}
       <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-back>Back</button><button class="btn primary">Save</button></div>
     </form>`, el => {
@@ -1014,7 +1065,7 @@ function typeDialog(t, ctx = calendarHours()) {
     });
     f.onsubmit = async e => {
       e.preventDefault();
-      await ctx.saveType({ id: t.id, code: f.code.value.trim().toUpperCase(), name: f.name.value.trim(), start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, off: f.off.checked, color: f.color.value });
+      await ctx.saveType({ id: t.id, code: f.code.value.trim().toUpperCase(), name: f.name.value.trim(), start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, off: f.off.checked, color: f.color.value, placeId: f.place?.value || '' });
       ctx.back();
     };
   });
@@ -1031,6 +1082,7 @@ function ruleDialog(r, ctx = calendarHours()) {
       <div class="row"><div class="grow"><label for="rs2">Start</label><input id="rs2" type="time" name="start" value="${r.start}"></div><div class="grow"><label for="re2">Finish</label><input id="re2" type="time" name="end" value="${r.end}"></div></div>
       <label for="rev2">Repeats</label>
       <select id="rev2" name="every">${[1, 2, 3, 4].map(n => `<option value="${n}" ${r.every === n ? 'selected' : ''}>${n === 1 ? 'Every week' : `Every ${n} weeks`}</option>`).join('')}</select>
+      ${placeSelect(ctx.m, r.placeId)}
       <div class="row"><div class="grow"><label for="rf1">From</label><input id="rf1" type="date" name="from" value="${r.from}" required></div><div class="grow"><label for="ru1">Until (optional)</label><input id="ru1" type="date" name="until" value="${r.until}"></div></div>
       <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-back>Back</button><button class="btn primary">Save</button></div>
     </form>`, el => {
@@ -1041,7 +1093,7 @@ function ruleDialog(r, ctx = calendarHours()) {
       e.preventDefault();
       const days = [...f.querySelectorAll('input[name=d]:checked')].map(i => Number(i.value));
       if (!days.length) return toast('Pick at least one day');
-      await ctx.saveRule({ id: isNew ? undefined : r.id, label: f.label.value, days, start: f.start.value, end: f.end.value, every: Number(f.every.value), from: f.from.value, until: f.until.value });
+      await ctx.saveRule({ id: isNew ? undefined : r.id, label: f.label.value, days, start: f.start.value, end: f.end.value, every: Number(f.every.value), from: f.from.value, until: f.until.value, placeId: f.place?.value || '' });
       ctx.back();
     };
   });
@@ -1171,6 +1223,77 @@ function eventDetails(m, occ) {
     });
   });
 }
+// ---------- holidays ----------
+const holRange = h => (h.from === h.to ? `${fmtDay(h.from)} · 1 day` : `${fmtDay(h.from)} to ${fmtDay(h.to)} · ${diffDays(h.from, h.to) + 1} days`);
+const HOL_QUICK = ['🏖️ Holiday', '✈️ Trip', '🏕️ Camping', '🎿 Ski trip', '👶 Parental leave', '🤒 Sick leave'];
+function holidayDialog(h, preset = {}, back = closeDialog) {
+  const m = me(); if (!m) return;
+  const isNew = !h;
+  h = h || { id: rid(), title: '', from: preset.from || S.selected, to: preset.to || preset.from || S.selected };
+  openDialog(`${head(isNew ? 'Add a holiday' : 'Edit holiday')}
+    <form id="hf" class="evform">
+      <input class="ev-title" name="title" value="${esc(h.title)}" maxlength="40" placeholder="Holiday" aria-label="Name (optional)">
+      <div class="quick">${HOL_QUICK.map(q => `<button type="button" class="qchip" data-quick="${q}">${q}</button>`).join('')}</div>
+      <div class="field"><span class="field-label">Dates</span>
+        <div class="when-row"><label class="date-chip"><span class="to">From</span><input type="date" name="from" value="${h.from}" required aria-label="First day"><span id="hfrom"></span></label>
+          <label class="date-chip"><span class="to">To</span><input type="date" name="to" value="${h.to}" required aria-label="Last day"><span id="hto"></span></label></div>
+        <p class="field-hint" id="hsum"></p></div>
+      <div class="actions sticky">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn quiet" data-back>Cancel</button><button class="btn primary">Save</button></div>
+    </form>`, el => {
+    const f = el.querySelector('#hf');
+    const sync = () => {
+      if (f.to.value < f.from.value) f.to.value = f.from.value;
+      el.querySelector('#hfrom').textContent = fmtDay(f.from.value);
+      el.querySelector('#hto').textContent = fmtDay(f.to.value);
+      const n = diffDays(f.from.value, f.to.value) + 1;
+      let work = 0;
+      for (let i = 0; i < Math.min(n, 400); i++) {
+        const ds = addDays(f.from.value, i), dow = parse(ds).getDay();
+        if (shiftIds(m, ds).some(id => !m.shiftTypes.find(t => t.id === id)?.off) || m.recurring.some(r => ruleOn(r, ds, dow))) work++;
+      }
+      el.querySelector('#hsum').textContent = `${n} ${n === 1 ? 'day' : 'days'} away.${work ? ` ${work} ${work === 1 ? 'work day' : 'work days'} will be hidden while you're away.` : ''}`;
+    };
+    sync();
+    f.from.onchange = sync; f.to.onchange = sync;
+    el.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => { f.title.value = b.dataset.quick; });
+    el.querySelector('[data-back]').onclick = back;
+    el.querySelector('[data-del]')?.addEventListener('click', async () => {
+      if (!confirm('Delete this holiday? Your shifts for those days come back.')) return;
+      await op({ type: 'deleteHoliday', memberId: m.id, holidayId: h.id }); toast('Holiday deleted'); back();
+    });
+    f.onsubmit = async e => {
+      e.preventDefault();
+      await op({ type: 'saveHoliday', memberId: m.id, holiday: { id: h.id, title: f.title.value.trim(), from: f.from.value, to: f.to.value } });
+      toast('Holiday saved'); back();
+    };
+  });
+}
+
+// Everyone's time off, soonest first, and who is away at the same time.
+function holidaysView(visible) {
+  const t = today();
+  const all = visible.flatMap(m => (m.holidays || []).filter(h => h.to >= t).map(h => ({ m, h }))).sort((a, b) => a.h.from.localeCompare(b.h.from));
+  const overlaps = [];
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const a = all[i], b = all[j];
+    if (a.m.id === b.m.id) continue;
+    const from = a.h.from > b.h.from ? a.h.from : b.h.from, to = a.h.to < b.h.to ? a.h.to : b.h.to;
+    if (from <= to) overlaps.push(`<b>${esc(a.m.name)}</b> and <b>${esc(b.m.name)}</b> are both away ${from === to ? fmtDay(from) : `${fmtDay(from)} to ${fmtDay(to)}`}`);
+  }
+  const rows = all.map(({ m, h }) => {
+    const mine = m.id === me()?.id;
+    const away = diffDays(t, h.from);
+    const when = h.from <= t ? 'Away now' : away === 1 ? 'Tomorrow' : away < 14 ? `In ${away} days` : away < 60 ? `In ${Math.round(away / 7)} weeks` : `In ${Math.round(away / 30)} months`;
+    return `<${mine ? `button data-myhol="${h.id}"` : 'div'} class="item hol-item"><span class="dot" style="--c:${m.color}"></span><div class="grow"><div class="name">${esc(m.name)}${h.title ? ` · ${esc(h.title)}` : ''}</div><div class="meta">${esc(holRange(h))}</div></div><span class="when ${h.from <= t ? 'now' : ''}">${when}</span>${mine ? '<span class="go">›</span>' : ''}</${mine ? 'button' : 'div'}>`;
+  }).join('');
+  return {
+    title: 'Holidays',
+    body: `${overlaps.length ? `<div class="hint overlap">${overlaps.slice(0, 5).join('<br>')}</div>` : ''}
+      <div class="list">${rows || `<div class="empty">No holidays coming up.</div>`}</div>
+      ${me() ? '<button class="btn block" style="margin-top:12px" data-act="add-hol">🏖️ Add my holiday</button>' : ''}`,
+  };
+}
+
 // Tap a day (or +): see that day, set your shift in one tap, or add an event.
 function daySheet(ds = S.selected) {
   const m = me(); if (!m) return;
@@ -1178,17 +1301,24 @@ function daySheet(ds = S.selected) {
   const d = parse(ds);
   const away = diffDays(today(), ds);
   const when = away === 0 ? 'Today' : away === 1 ? 'Tomorrow' : away === -1 ? 'Yesterday' : '';
-  const cur = m.shifts[ds] || '';
-  const rule = !cur && entries(m, ds).find(e => e.kind === 'rule');
+  const cur = shiftIds(m, ds);
+  const hol = holidayOn(m, ds);
+  const rule = !cur.length && !hol && entries(m, ds).find(e => e.kind === 'rule');
+  const places = m.places || [];
+  const chip = t => `<button class="schip ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-set="${t.id}" aria-pressed="${cur.includes(t.id)}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`;
+  const none = `<button class="schip none" data-set="" aria-pressed="${!cur.length}"><b>–</b><span>${m.recurring.length ? 'Usual' : 'None'}</span></button>`;
+  const groupsOf = places.length ? [...places.map(p => [p.name, m.shiftTypes.filter(t => t.placeId === p.id)]), ['', m.shiftTypes.filter(t => !places.some(p => p.id === t.placeId))]].filter(([, ts]) => ts.length) : [['', m.shiftTypes]];
+  const chips = hol
+    ? `<div class="hol-banner"><span class="badge offday" style="${ink(HOLIDAY.color)}">${HOLIDAY.code}</span><div class="grow"><b>${esc(hol.title || 'Holiday')}</b><small>${esc(holRange(hol))}. Your shifts are hidden.</small></div><button class="btn small" data-hol-edit>Edit</button></div>`
+    : groupsOf.map(([name, ts], i) => `${name ? `<div class="place-label">${esc(name)}</div>` : groupsOf.length > 1 ? '<div class="place-label">Other</div>' : ''}<div class="shift-chips">${ts.map(chip).join('')}${i === groupsOf.length - 1 ? none : ''}</div>`).join('');
   const mine = eventsOn(m, ds);
   const others = S.view === 'all' ? S.group.members.filter(o => o.id !== m.id && !S.hidden.has(o.id)) : [];
   openDialog(`<div class="dlg-head"><div class="grow"><h2>${esc(d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>${when ? `<span class="muted small">${when}</span>` : ''}</div><button class="icon-btn" data-close aria-label="Close">✕</button></div>
     <div class="field"><span class="field-label">${isShifty(m) ? 'Your shift' : 'Your day'}${rule ? ` <span class="muted">· usually ${esc(rule.name)} ${esc(hours(rule))}</span>` : ''}</span>
-      <div class="shift-chips">${m.shiftTypes.map(t => `<button class="schip ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-set="${t.id}" aria-pressed="${cur === t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('')}
-        <button class="schip none" data-set="" aria-pressed="${!cur}"><b>–</b><span>${m.recurring.length ? 'Usual' : 'None'}</span></button></div></div>
+      ${chips}</div>
     <div class="field"><span class="field-label">Events</span>
       <div class="list">${mine.map(ev => `<button class="item" data-ev="${ev.id}"><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${esc(evTime(ev))}${repeatText(ev) ? ' · ↻' : ''}</div></div><span class="go">›</span></button>`).join('')}</div>
-      <button class="btn primary block add-ev" data-new>+ Add event</button>
+      <div class="row add-row"><button class="btn primary grow" data-new>+ Add event</button><button class="btn" data-hol-new>🏖️ Holiday</button></div>
       <div class="quick">${EV_QUICK.slice(0, 4).map(([e, n]) => `<button type="button" class="qchip" data-quick="${e} ${n}">${e} ${n}</button>`).join('')}</div></div>
     ${others.length ? `<div class="field"><span class="field-label">Everyone else</span><div class="others">${others.map(o => {
       const es = entries(o, ds), evs = eventsOn(o, ds);
@@ -1197,11 +1327,16 @@ function daySheet(ds = S.selected) {
     }).join('')}</div></div>` : ''}
     <div class="sheet-more"><button class="link-btn" data-paint-many>${isShifty(m) ? 'Mark lots of shifts' : 'Mark lots of days'}</button><button class="link-btn" data-import>Import from screenshot</button></div>`, el => {
     el.querySelectorAll('[data-set]').forEach(b => b.onclick = async () => {
-      const typeId = b.dataset.set || null;
-      el.querySelectorAll('[data-set]').forEach(x => x.setAttribute('aria-pressed', x === b));
-      await op({ type: 'setShifts', memberId: m.id, dates: [ds], typeId });
-      if (dlg.open && me()) daySheet(ds);
+      const id = b.dataset.set, on = b.getAttribute('aria-pressed') === 'true';
+      const body = !id ? { typeId: null } : on ? { typeId: null, removeId: id } : { typeId: id };
+      // Show the change straight away, then save.
+      putShifts(m, ds, !id ? [] : on ? cur.filter(x => x !== id) : mergeShift(m, cur, id));
+      daySheet(ds); render();
+      await op({ type: 'setShifts', memberId: m.id, dates: [ds], ...body });
+      if (dlg.open && me() && $('#dlg-body .shift-chips')) daySheet(ds);
     });
+    el.querySelector('[data-hol-new]').onclick = () => holidayDialog(null, { from: ds }, () => daySheet(ds));
+    el.querySelector('[data-hol-edit]')?.addEventListener('click', () => holidayDialog(hol, {}, () => daySheet(ds)));
     el.querySelectorAll('[data-ev]').forEach(b => b.onclick = () => eventDetails(m, mine.find(x => x.id === b.dataset.ev)));
     el.querySelector('[data-new]').onclick = () => eventDialog(null, { date: ds });
     el.querySelectorAll('[data-quick]').forEach(b => b.onclick = () => eventDialog(null, { date: ds, title: b.dataset.quick, start: '', end: '' }));
@@ -1335,19 +1470,6 @@ function reviewImport(found, notes) {
       render(); scrollTo(0, 0);
       toast(`Added ${n} shifts`);
     };
-  });
-}
-
-function pickDialog(ds) {
-  const m = me();
-  openDialog(`${head(parse(ds).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }))}
-    <p class="muted small">What are you doing this day?</p>
-    <div class="list">${m.shiftTypes.map(t => `<button class="item" data-set="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="${ink(t.color)}">${esc(t.code)}</span><div class="grow"><div class="name">${esc(t.name)}</div><div class="meta">${esc(hours(t))}</div></div>${m.shifts[ds] === t.id ? '<b>✓</b>' : ''}</button>`).join('')}
-    <button class="item" data-set=""><span class="badge offday" style="--c:var(--ink-soft)">–</span><div class="grow"><div class="name">${m.recurring.length ? 'Back to regular hours' : 'Nothing (free)'}</div></div>${m.shifts[ds] ? '' : '<b>✓</b>'}</button></div>`, el => {
-    el.querySelectorAll('[data-set]').forEach(b => b.onclick = async () => {
-      closeDialog();
-      await op({ type: 'setShifts', memberId: m.id, dates: [ds], typeId: b.dataset.set || null });
-    });
   });
 }
 
@@ -1538,6 +1660,7 @@ $('#app').addEventListener('click', async e => {
   if (d.mode) { S.mode = d.mode; store.set('mode:' + groupId, d.mode); S.tgScroll = null; S.listDays = 30; return render(); }
   if (d.goday) { S.selected = d.goday; S.mode = 'day'; store.set('mode:' + groupId, 'day'); return render(); }
   if (d.hit) return itemDialog(HITS[+d.hit]);
+  if (d.myhol) return holidayDialog((me()?.holidays || []).find(h => h.id === d.myhol));
   if (d.view) { setView(d.view); return render(); }
   if (d.toggle) {
     S.hidden.has(d.toggle) ? S.hidden.delete(d.toggle) : S.hidden.add(d.toggle);
@@ -1574,6 +1697,7 @@ $('#app').addEventListener('click', async e => {
     case 'prev': return step(-1);
     case 'next': return step(1);
     case 'add': return daySheet();
+    case 'add-hol': return holidayDialog(null, { from: today() });
     case 'more': S.listDays += 30; return render();
     case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); S.tgScroll = null; return render();
     case 'edit': startPaint(); render(); return scrollTo(0, 0);
@@ -1612,8 +1736,8 @@ $('#app').addEventListener('pointerdown', e => {
   if (!cell || S.paint === undefined || !m) return;
   e.preventDefault();
   const ds = cell.dataset.day;
-  const typeId = S.paint && m.shifts[ds] === S.paint ? null : S.paint;
-  drag = { m, typeId, done: new Set() };
+  const typeId = S.paint && shiftIds(m, ds).includes(S.paint) ? null : S.paint;
+  drag = { m, typeId, removeId: typeId ? null : S.paint, done: new Set() };
   paintDay(ds);
 });
 window.addEventListener('pointermove', e => {
@@ -1626,14 +1750,15 @@ window.addEventListener('pointercancel', endDrag);
 function paintDay(ds) {
   if (drag.done.has(ds)) return;
   drag.done.add(ds);
-  if (drag.typeId) drag.m.shifts[ds] = drag.typeId; else delete drag.m.shifts[ds];
+  const ids = shiftIds(drag.m, ds);
+  putShifts(drag.m, ds, drag.typeId ? mergeShift(drag.m, ids, drag.typeId) : drag.removeId ? ids.filter(id => id !== drag.removeId) : []);
   navigator.vibrate?.(8);
   render();
 }
 function endDrag() {
   if (!drag) return;
-  const { m, typeId, done } = drag; drag = null;
-  op({ type: 'setShifts', memberId: m.id, dates: [...done], typeId });
+  const { m, typeId, removeId, done } = drag; drag = null;
+  op({ type: 'setShifts', memberId: m.id, dates: [...done], typeId, removeId });
 }
 
 // swipe between months

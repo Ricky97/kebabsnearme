@@ -226,8 +226,25 @@ function cleanShiftType(t) {
     end: allDay ? '' : time(t.end, '17:00'),
     color: color(t.color),
     off: !!t.off,
+    placeId: /^[A-Za-z0-9]{6}$/.test(t.placeId || '') ? t.placeId : '',
   };
 }
+
+// Workplaces: a person can work at more than one. Shifts and regular hours can say which.
+const cleanPlace = p => ({ id: /^[A-Za-z0-9]{6}$/.test(p.id || '') ? p.id : newId(6), name: str(p.name, 30) || 'Work' });
+const cleanPlaces = v => (Array.isArray(v) ? v.slice(0, 6).map(cleanPlace) : []);
+
+// Holidays: a stretch of days off. While one runs it replaces your shifts and regular hours.
+function cleanHoliday(h) {
+  const from = date(h.from) || new Date().toISOString().slice(0, 10);
+  const to = date(h.to);
+  return {
+    id: /^[A-Za-z0-9]{6,32}$/.test(h.id || '') ? h.id : newId(6),
+    title: str(h.title, 40),
+    from, to: to && to >= from ? to : from,
+  };
+}
+const cleanHolidays = v => (Array.isArray(v) ? v.slice(-100).map(cleanHoliday) : []);
 
 function cleanRule(r) {
   const days = Array.isArray(r.days) ? [...new Set(r.days.map(Number).filter(d => d >= 0 && d <= 6))] : [];
@@ -240,6 +257,7 @@ function cleanRule(r) {
     every: [1, 2, 3, 4].includes(Number(r.every)) ? Number(r.every) : 1,
     from: date(r.from) || new Date().toISOString().slice(0, 10),
     until: date(r.until) || '',
+    placeId: /^[A-Za-z0-9]{6}$/.test(r.placeId || '') ? r.placeId : '',
   };
 }
 
@@ -274,7 +292,7 @@ function cleanProfile(p, fallbackName = 'Friend') {
   return {
     name: str(p.name, 24) || fallbackName, color: color(p.color), kind,
     shiftTypes: Array.isArray(p.shiftTypes) && p.shiftTypes.length ? p.shiftTypes.slice(0, 12).map(cleanShiftType) : defaultShiftTypes(),
-    recurring,
+    recurring, places: cleanPlaces(p.places), holidays: cleanHolidays(p.holidays),
   };
 }
 
@@ -283,6 +301,13 @@ function member(g, id) {
   const m = g.members.find(m => m.id === id);
   if (!m) throw new Error('Unknown member');
   return m;
+}
+
+// A day's shifts: stored as one id, or a list when someone works two places that day.
+const shiftIds = (m, d) => [].concat(m.shifts[d] || []);
+function putShifts(m, d, ids) {
+  ids = [...new Set(ids)].filter(id => m.shiftTypes.some(t => t.id === id)).slice(0, 3);
+  if (!ids.length) delete m.shifts[d]; else m.shifts[d] = ids.length === 1 ? ids[0] : ids;
 }
 
 function apply(g, op) {
@@ -314,16 +339,45 @@ function apply(g, op) {
     case 'deleteShiftType': {
       const m = member(g, op.memberId);
       m.shiftTypes = m.shiftTypes.filter(t => t.id !== op.typeId);
-      for (const d in m.shifts) if (m.shifts[d] === op.typeId) delete m.shifts[d];
+      for (const d in m.shifts) putShifts(m, d, shiftIds(m, d).filter(id => id !== op.typeId));
       break;
     }
     case 'setShifts': {
+      // A day holds one shift per workplace (and a day off clears the rest).
+      // typeId sets that shift; no typeId with removeId takes one off; no typeId at all clears the day.
       const m = member(g, op.memberId);
       const dates = (Array.isArray(op.dates) ? op.dates : []).map(date).filter(Boolean).slice(0, 400);
-      const valid = op.typeId && m.shiftTypes.some(t => t.id === op.typeId);
+      const t = op.typeId && m.shiftTypes.find(t => t.id === op.typeId);
       for (const d of dates) {
-        if (valid) m.shifts[d] = op.typeId; else delete m.shifts[d];
+        let ids = shiftIds(m, d);
+        if (t) {
+          ids = t.off ? [] : ids.filter(id => { const o = m.shiftTypes.find(x => x.id === id); return o && !o.off && (o.placeId || '') !== (t.placeId || ''); });
+          ids.push(t.id);
+        } else ids = op.removeId ? ids.filter(id => id !== op.removeId) : [];
+        putShifts(m, d, ids);
       }
+      break;
+    }
+    case 'savePlaces': {
+      const m = member(g, op.memberId);
+      m.places = cleanPlaces(op.places);
+      const ok = new Set(m.places.map(p => p.id));
+      for (const t of m.shiftTypes) if (t.placeId && !ok.has(t.placeId)) t.placeId = '';
+      for (const r of m.recurring) if (r.placeId && !ok.has(r.placeId)) r.placeId = '';
+      break;
+    }
+    case 'saveHoliday': {
+      const m = member(g, op.memberId);
+      m.holidays ||= [];
+      const h = cleanHoliday(op.holiday || {});
+      const i = m.holidays.findIndex(x => x.id === h.id);
+      if (i >= 0) m.holidays[i] = h; else m.holidays.push(h);
+      m.holidays = m.holidays.sort((a, b) => a.from.localeCompare(b.from)).slice(-100);
+      return h.id;
+    }
+    case 'deleteHoliday': {
+      const m = member(g, op.memberId);
+      m.holidays = (m.holidays || []).filter(h => h.id !== op.holidayId);
       break;
     }
     case 'saveRule': {
@@ -410,7 +464,7 @@ async function publicUser(u) {
   const ids = u.calendars || [];
   return {
     id: u.id, username: u.username, name: u.name, color: u.color, kind: u.kind,
-    shiftTypes: u.shiftTypes, recurring: u.recurring, secrets: u.secrets || {},
+    shiftTypes: u.shiftTypes, recurring: u.recurring, places: u.places || [], holidays: u.holidays || [], secrets: u.secrets || {},
     calendars: ids.length ? await storage.names(ids) : [], isAdmin: isAdmin(u), createdAt: u.createdAt,
   };
 }
@@ -554,6 +608,8 @@ async function accountRoute(req, route, body) {
       if (body.kind !== undefined) set.kind = ['shift', 'office', 'none'].includes(body.kind) ? body.kind : u.kind;
       if (Array.isArray(body.shiftTypes)) set.shiftTypes = body.shiftTypes.slice(0, 12).map(cleanShiftType);
       if (Array.isArray(body.recurring)) set.recurring = body.recurring.slice(0, 10).map(cleanRule);
+      if (Array.isArray(body.places)) set.places = cleanPlaces(body.places);
+      if (Array.isArray(body.holidays)) set.holidays = cleanHolidays(body.holidays);
       // Real titles of private events, keyed by event id. null removes one.
       const secrets = {};
       if (body.secrets && typeof body.secrets === 'object') {
@@ -650,7 +706,7 @@ async function adminOp(op) {
 }
 
 // Calendar ops that change one member. Members linked to an account can only be changed by that person or an admin.
-const MEMBER_OPS = new Set(['updateMember', 'removeMember', 'saveShiftType', 'deleteShiftType', 'setShifts', 'saveRule', 'deleteRule', 'saveEvent', 'deleteEvent']);
+const MEMBER_OPS = new Set(['updateMember', 'removeMember', 'saveShiftType', 'deleteShiftType', 'setShifts', 'saveRule', 'deleteRule', 'saveEvent', 'deleteEvent', 'savePlaces', 'saveHoliday', 'deleteHoliday']);
 
 // Apply an op as user u (or null when signed out). Returns the op result plus who to link or unlink.
 function applyAs(g, op, u, admin) {
@@ -743,6 +799,10 @@ async function handler(req, res) {
       const out = await storage.update(id, g => { const a = applyAs(g, op, u, u && isAdmin(u)); ({ link, unlink } = a); return a.r; });
       if (!out) return send(res, 404, { error: 'Calendar not found' });
       if (link && !u.calendars?.includes(id)) await storage.linkCal(u.id, id, true);
+      // A holiday is yours, not one calendar's: copy it to your other calendars too.
+      if (u && (op.type === 'saveHoliday' || op.type === 'deleteHoliday') && out.g.members.find(m => m.id === op.memberId)?.userId === u.id) {
+        await eachCalendar(u, g2 => { if (g2.id === id) return; const m2 = g2.members.find(m => m.userId === u.id); if (m2) apply(g2, { ...op, memberId: m2.id }); });
+      }
       if (unlink) await storage.linkCal(unlink, id, false);
       return send(res, 200, { group: out.g, result: out.r });
     }

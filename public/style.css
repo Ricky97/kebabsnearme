@@ -378,3 +378,17 @@ dialog .section > .item { margin-top: 6px; }
 .imp-preview span { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .imp-preview small { font: 11px var(--mono); color: var(--ink-soft); }
 .imp-preview i { width: 16px; height: 16px; border-radius: 50%; background: var(--c); }
+
+/* Two shifts in one day (two workplaces) */
+.big.half { font-size: clamp(10px, 2.8vw, 13px); padding: 2px 3px; min-width: 0; width: 100%; margin-top: 0; }
+
+/* Workplaces and holidays */
+.place-label { font-size: 13px; color: var(--ink-soft); margin: 10px 0 6px; }
+.place-label:first-child { margin-top: 0; }
+.hol-banner { display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 14px; background: #e3ecf4; }
+.hol-banner b { display: block; }
+.hol-banner small { display: block; font-size: 14px; color: var(--ink-soft); }
+.add-row { margin-top: 12px; }
+.hol-item .when { font: 500 13px var(--mono); color: var(--ink-soft); white-space: nowrap; }
+.hol-item .when.now { color: #2f5f86; }
+.hint.overlap { background: #e3ecf4; font-size: 15px; line-height: 1.6; }
