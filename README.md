@@ -14,7 +14,9 @@ Once you're in:
 
 - **Just me / Everyone.** Just me shows only your own calendar, with your shifts in big letters and monthly totals. Everyone shows the whole group; tap names to hide people.
 - **Mark my shifts.** Pick a shift at the bottom, then tap or drag across the days. Tap a marked day again to clear it. Office workers see **Mark leave or changes** instead, with Leave picked first. A shift on a day (like Leave) replaces your regular hours for that day.
-- **Life events.** Tap a day, then **+ Event** for dinners, birthdays, appointments or trips (use "Until" for more than one day). Tick "I'm not free then" to show as busy. Private events show as "Busy" to friends; only you see the details, on any phone you're signed in on.
+- **Month, Week, Day, List.** Switch views at the top of the calendar. Week and Day lay things out by the hour (overnight shifts carry on into the next morning). List shows what's coming up. Swipe or use the arrows to move.
+- **The + button** adds an event, a shift on one day, or lots of shifts at once. In Week or Day, tap an empty time to add something there.
+- **Life events.** Dinners, birthdays, appointments or trips ("Ends" for more than one day). They can repeat every day, week, 2 weeks, month or year. Tap one to see it, then Edit or Delete (just that day, or every repeat). Tick "I'm not free then" to show as busy. Private events show as "Busy" to friends; only you see the details, on any phone you're signed in on.
 - **Who's free.** Tap any day to see what everyone has on and who's free.
 - **Your shifts and hours.** Tap your name at the bottom of a calendar to change your shifts, regular hours, or leave the calendar.
 - **My account.** Change your name and colour (in all your calendars), change your password, sign out, or delete your account.

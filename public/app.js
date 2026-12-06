@@ -154,9 +154,55 @@ function entries(m, ds) {
     color: m.color, off: false, kind: 'rule',
   }));
 }
-// Life events on a day (all-day first, then by start time). Multi-day events cover every day up to "until".
-const eventsOn = (m, ds) => (m.events || []).filter(e => e.date <= ds && ds <= (e.until || e.date))
-  .sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+// ---------- life events, including repeats ----------
+const addDays = (ds, n) => { const d = parse(ds); d.setDate(d.getDate() + n); return ymd(d); };
+const diffDays = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
+const span = e => (e.until ? Math.min(diffDays(e.date, e.until), 62) : 0); // extra days a multi-day event covers
+const REPEAT_TEXT = { daily: 'Every day', weekly: 'Every week', fortnightly: 'Every 2 weeks', monthly: 'Every month', yearly: 'Every year' };
+// Does a repeat of this event start on day c?
+function startsOn(e, c) {
+  if (c < e.date || (e.repeatUntil && c > e.repeatUntil) || (e.skip || []).includes(c)) return false;
+  if (c === e.date) return true;
+  const n = diffDays(e.date, c), a = parse(e.date), b = parse(c);
+  switch (e.repeat) {
+    case 'daily': return true;
+    case 'weekly': return n % 7 === 0;
+    case 'fortnightly': return n % 14 === 0;
+    case 'monthly': return a.getDate() === b.getDate();
+    case 'yearly': return a.getDate() === b.getDate() && a.getMonth() === b.getMonth();
+  }
+  return false;
+}
+// Life events on a day (all-day first, then by start time). Each one carries "occ", the day that repeat started.
+const eventsOn = (m, ds) => (m.events || []).flatMap(e => {
+  if (!e.repeat && (ds < e.date || ds > (e.until || e.date))) return [];
+  for (let k = 0; k <= span(e); k++) { const c = addDays(ds, -k); if (startsOn(e, c)) return [{ ...e, occ: c }]; }
+  return [];
+}).sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+
+// ---------- timed items for the week, day and list views ----------
+const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+// Everything one person has on a day, split into all-day things and things with times.
+// Overnight shifts (23:00–07:00) show until midnight, then carry on the next morning.
+function dayItems(m, ds) {
+  const allDay = [], timed = [];
+  const put = (x, a, b) => (a == null ? allDay.push(x) : timed.push({ ...x, s: a, e: b }));
+  for (const e of entries(m, ds)) {
+    const x = { m, ds, type: e.kind, title: e.name, code: e.code, color: e.kind === 'rule' ? m.color : e.color, off: e.off, time: hours(e) };
+    if (!e.start || !e.end) put(x);
+    else { const a = mins(e.start), b = mins(e.end); put(x, a, b > a ? b : 1440); }
+  }
+  for (const e of entries(m, addDays(ds, -1))) {
+    if (e.start && e.end && mins(e.end) <= mins(e.start) && mins(e.end) > 0) {
+      timed.push({ m, ds: addDays(ds, -1), type: e.kind, title: e.name, code: e.code, color: e.kind === 'rule' ? m.color : e.color, off: e.off, time: hours(e), s: 0, e: mins(e.end), cont: true });
+    }
+  }
+  for (const ev of eventsOn(m, ds)) {
+    const x = { m, ds, type: 'event', ev, title: evTitle(m, ev), color: m.color, time: evTime(ev) };
+    if (!ev.start) put(x); else { const a = mins(ev.start), b = mins(ev.end); put(x, a, b > a ? b : 1440); }
+  }
+  return { allDay, timed };
+}
 const isFree = (m, ds) => entries(m, ds).every(e => e.off) && !eventsOn(m, ds).some(e => e.busy);
 // Private event titles are saved on your account (or this phone if signed out); friends see "Busy".
 const secrets = () => (U ? U.secrets || {} : store.get('secrets', {}));
@@ -168,6 +214,7 @@ async function setSecret(id, title) {
 }
 const evTitle = (m, e) => (e.private && m.id === me()?.id ? secrets()[e.id] || 'Busy' : e.title);
 const evTime = e => (e.start ? `${e.start}–${e.end}` : 'All day');
+const repeatText = e => (e.repeat ? REPEAT_TEXT[e.repeat] + (e.repeatUntil ? ` until ${fmtDay(e.repeatUntil)}` : '') : '');
 const fmtDay = ds => parse(ds).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 const hours = e => (e.start && e.end ? `${e.start}–${e.end}` : 'All day');
 // 09:00–17:30 -> 9–17:30, to fit in a calendar cell
@@ -216,6 +263,9 @@ const S = {
   peek: false,      // looking at a calendar without joining
   signin: null,     // sign-in screen: { mode: 'password' | 'code', error, field }
   claim: null,      // member to link to the account once signed in
+  mode: groupId ? store.get('mode:' + groupId, 'month') : 'month', // month, week, day or list
+  listDays: 30,     // how far ahead the list view looks
+  tgScroll: null,   // scroll position of the week/day views
 };
 // "You" in a calendar: the member linked to your account. Signed out, the old per-phone key.
 const me = () => (U ? S.group?.members.find(m => m.userId === U.id) : S.group?.members.find(m => m.id === S.me));
@@ -621,19 +671,116 @@ function readStep() {
 }
 
 // ---------- calendar ----------
+const MODES = [['month', 'Month'], ['week', 'Week'], ['day', 'Day'], ['list', 'List']];
+const HOUR = 44; // px per hour in the week and day views
+const weekOf = ds => { const d = mondayOf(ds); return [...Array(7)].map((_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return ymd(x); }); };
+// Everything you can tap in the week, day and list views, by index (rebuilt each render).
+let HITS = [];
+const hit = x => (HITS.push(x), HITS.length - 1);
+
 function renderCalendar() {
   const g = S.group, you = me();
   const painting = S.paint !== undefined && you;
   const view = you ? S.view : 'all';
   const visible = painting || view === 'me' ? [you] : g.members.filter(m => !S.hidden.has(m.id));
   const single = visible.length === 1 ? visible[0] : null;
+  const mode = painting ? 'month' : S.mode;
+  const short = shortNames(g.members);
+  HITS = [];
 
+  let body = '', title = '';
+  if (mode === 'month') { ({ body, title } = monthView(g, visible, single, painting, short)); }
+  else if (mode === 'week' || mode === 'day') { ({ body, title } = timeView(mode === 'week' ? weekOf(S.selected) : [S.selected], visible, short)); }
+  else ({ body, title } = listView(visible));
+
+  // day panel
+  const sel = parse(S.selected);
+  const daysAway = Math.round((sel - parse(today())) / 864e5);
+  const when = daysAway === 0 ? 'Today' : daysAway === 1 ? 'Tomorrow' : daysAway === -1 ? 'Yesterday' : daysAway > 0 ? `In ${daysAway} days` : `${-daysAway} days ago`;
+  const free = visible.filter(m => isFree(m, S.selected));
+  const freeLine = visible.length < 2 ? '' :
+    free.length === visible.length ? '<b>Everyone is free</b>' :
+    free.length ? `Free: <b>${free.map(m => esc(m.name)).join(', ')}</b>` : 'Nobody is free';
+  const rows = visible.map(m => {
+    const es = entries(m, S.selected);
+    const mine = m.id === me()?.id;
+    const many = visible.length > 1;
+    const who = many ? `${esc(m.name)} · ` : '';
+    // With more than one person, lead with who it is, so "who's free" reads down the list.
+    const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span><div class="grow">${many
+        ? `<div class="name">${esc(m.name)}</div><div class="meta">${esc(e.name)} · ${esc(hours(e))}</div>`
+        : `<div class="name">${esc(e.name)}</div><div class="meta">${esc(hours(e))}</div>`}</div>`).join('')
+      : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow">${many ? `<div class="name">${esc(m.name)}</div><div class="meta">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div>`
+        : `<div class="name">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div><div class="meta">No shift</div>`}</div>`;
+    const evRows = eventsOn(m, S.selected).map(ev => {
+      const extra = [ev.until ? `until ${fmtDay(ev.until)}` : '', ev.busy ? 'not free' : '', ev.private && mine ? '🔒 only you see this' : ''].filter(Boolean).join(' · ');
+      return `<button class="item" data-hit="${hit({ m, ds: S.selected, type: 'event', ev, title: evTitle(m, ev), color: m.color, time: evTime(ev) })}"><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div><span class="go">›</span></button>`;
+    }).join('');
+    return `<${mine ? 'button data-pick' : 'div'} class="item">${body}${mine ? '<span class="go">Change ›</span>' : ''}</${mine ? 'button' : 'div'}>${evRows}`;
+  }).join('');
+
+  // bottom bar
+  let bar;
+  if (painting) {
+    bar = `<div class="palette">${paintTypes(you).map(t => `<button class="paint ${S.paint === t.id ? 'on' : ''} ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-paint="${t.id}" aria-pressed="${S.paint === t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('')}
+      <button class="paint erase ${S.paint === null ? 'on' : ''}" data-paint="" aria-pressed="${S.paint === null}"><b>✕</b><span>Clear</span></button></div>`;
+  } else if (you) {
+    bar = `<button class="btn primary fab" data-act="add" aria-label="Add something">+</button><button class="btn grow" data-act="edit">${isShifty(you) ? 'Mark shifts' : 'Mark leave'}</button><button class="btn me-btn" data-act="me" aria-label="My shifts and hours"><span class="dot" style="--c:${you.color}"></span><span class="me-name">${esc(you.name)}</span></button>`;
+  } else {
+    bar = `<button class="btn primary" data-act="unpeek">Join this calendar</button>`;
+  }
+  const cur = painting && you.shiftTypes.find(t => t.id === S.paint);
+  const hint = painting ? (cur ? `Pick a shift below, then tap or drag across days. Now marking: <b>${esc(cur.name)}</b>` : 'Tap or drag across days to clear them. Now: <b>clearing</b>') : '';
+  const alone = g.members.length === 1; // just you so far: make Invite stand out
+  const showDay = !painting && (mode === 'month' || mode === 'week');
+
+  $('#app').innerHTML = `
+    <header class="appbar">
+      ${painting ? `<div class="title"><b>${isShifty(you) ? 'Mark your shifts' : 'Mark leave or changes'}</b><small>Saves as you go</small></div><button class="btn dark small" data-act="done">Done</button>`
+        : `<a class="icon-btn" href="/" aria-label="All calendars">‹</a>
+      <button class="title" data-act="group"><b>${esc(g.name)}</b><small>${g.members.length} ${g.members.length === 1 ? 'person' : 'people'} · Settings ›</small></button>
+      <button class="btn small ${alone ? 'primary' : ''}" data-act="share">Invite</button>`}
+    </header>
+    ${you && !painting && showMigrate() ? `<div class="hint row"><span class="grow">Make an account so this calendar works on all your devices.</span><button class="btn primary small" data-act="migrate">Make account</button><button class="icon-btn" data-act="migrate-later" aria-label="Not now">✕</button></div>` : ''}
+    ${you && !painting ? `<div class="toggle" role="group" aria-label="Whose calendar"><button data-view="me" aria-pressed="${view === 'me'}">Just me</button><button data-view="all" aria-pressed="${view === 'all'}">Everyone</button></div>` : ''}
+    <section class="card cal ${painting ? 'editing' : ''}">
+      ${painting ? '' : `<div class="modes" role="group" aria-label="Calendar view">${MODES.map(([k, n]) => `<button data-mode="${k}" aria-pressed="${mode === k}">${n}</button>`).join('')}</div>`}
+      <div class="month-row">
+        <h1 class="grow ${mode === 'month' ? '' : 'short'}">${title}</h1>
+        <button class="nav" data-act="prev" aria-label="Back">‹</button>
+        <button class="nav today-btn" data-act="today">Today</button>
+        <button class="nav" data-act="next" aria-label="Forward">›</button>
+      </div>
+      ${!painting && view === 'all' && g.members.length > 1 ? `<div class="chips">${g.members.map(m => `<button class="chip ${S.hidden.has(m.id) ? 'off' : ''}" data-toggle="${m.id}" aria-pressed="${!S.hidden.has(m.id)}"><span class="dot" style="--c:${m.color}"></span>${esc(m.name)}</button>`).join('')}</div>` : ''}
+      ${mode === 'day' && freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
+      ${hint ? `<p class="hint">${hint}</p>` : ''}
+      ${body}
+    </section>
+    ${showDay ? `<section class="card" id="day">
+      <div class="day-head"><div class="grow"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</h2><span class="muted small">${when}</span></div></div>
+      ${freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
+      <div class="list">${rows || `<div class="empty">No one here yet. Tap Invite to send the link to your friends.</div>`}</div>
+    </section>` : ''}
+    <div class="bar"><div class="bar-inner">${bar}</div></div>`;
+
+  // Week and day views: keep the scroll position between redraws, or start just before the first thing on.
+  const tb = $('.tg-body');
+  if (tb) {
+    if (S.tgScroll == null) {
+      const first = Math.min(7 * 60, ...[...tb.querySelectorAll('.tg-item')].map(x => +x.dataset.s));
+      S.tgScroll = Math.max(0, first / 60 * HOUR - 20);
+    }
+    tb.scrollTop = S.tgScroll;
+    tb.onscroll = () => { S.tgScroll = tb.scrollTop; };
+  }
+}
+
+function monthView(g, visible, single, painting, short) {
   // month grid: Monday start
   const first = new Date(S.year, S.month, 1);
   const start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));
   const last = new Date(S.year, S.month + 1, 0);
   const cells = Math.ceil(((first.getDay() + 6) % 7 + last.getDate()) / 7) * 7;
-  const short = shortNames(g.members);
 
   let grid = '';
   for (let i = 0; i < cells; i++) {
@@ -673,75 +820,79 @@ function renderCalendar() {
     tally = [...counts.values()].map(({ e, n }) => `<span class="tally"><span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span>${n} ${n === 1 ? 'day' : 'days'}</span>`).join('');
   }
 
-  // day panel
-  const sel = parse(S.selected);
-  const daysAway = Math.round((sel - parse(today())) / 864e5);
-  const when = daysAway === 0 ? 'Today' : daysAway === 1 ? 'Tomorrow' : daysAway === -1 ? 'Yesterday' : daysAway > 0 ? `In ${daysAway} days` : `${-daysAway} days ago`;
-  const free = visible.filter(m => isFree(m, S.selected));
-  const freeLine = visible.length < 2 ? '' :
-    free.length === visible.length ? '<b>Everyone is free</b>' :
-    free.length ? `Free: <b>${free.map(m => esc(m.name)).join(', ')}</b>` : 'Nobody is free';
-  const rows = visible.map(m => {
-    const es = entries(m, S.selected);
-    const mine = m.id === me()?.id;
-    const many = visible.length > 1;
-    const who = many ? `${esc(m.name)} · ` : '';
-    // With more than one person, lead with who it is, so "who's free" reads down the list.
-    const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span><div class="grow">${many
-        ? `<div class="name">${esc(m.name)}</div><div class="meta">${esc(e.name)} · ${esc(hours(e))}</div>`
-        : `<div class="name">${esc(e.name)}</div><div class="meta">${esc(hours(e))}</div>`}</div>`).join('')
-      : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow">${many ? `<div class="name">${esc(m.name)}</div><div class="meta">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div>`
-        : `<div class="name">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div><div class="meta">No shift</div>`}</div>`;
-    const evRows = eventsOn(m, S.selected).map(ev => {
-      const tag = mine ? 'button' : 'div';
-      const extra = [ev.until ? `until ${fmtDay(ev.until)}` : '', ev.busy ? 'not free' : '', ev.private && mine ? '🔒 only you see this' : ''].filter(Boolean).join(' · ');
-      return `<${tag} class="item" ${mine ? `data-event="${ev.id}"` : ''}><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div>${mine ? '<span class="go">Edit ›</span>' : ''}</${tag}>`;
-    }).join('');
-    return `<${mine ? 'button data-pick' : 'div'} class="item">${body}${mine ? '<span class="go">Change ›</span>' : ''}</${mine ? 'button' : 'div'}>${evRows}`;
-  }).join('');
-
-  // bottom bar
-  let bar;
-  if (painting) {
-    bar = `<div class="palette">${paintTypes(you).map(t => `<button class="paint ${S.paint === t.id ? 'on' : ''} ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-paint="${t.id}" aria-pressed="${S.paint === t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('')}
-      <button class="paint erase ${S.paint === null ? 'on' : ''}" data-paint="" aria-pressed="${S.paint === null}"><b>✕</b><span>Clear</span></button></div>`;
-  } else if (you) {
-    bar = `<button class="btn primary" data-act="edit">${isShifty(you) ? 'Mark my shifts' : 'Mark leave or changes'}</button><button class="btn me-btn" data-act="me" aria-label="My shifts and hours"><span class="dot" style="--c:${you.color}"></span><span class="me-name">${esc(you.name)}</span></button>`;
-  } else {
-    bar = `<button class="btn primary" data-act="unpeek">Join this calendar</button>`;
-  }
-  const cur = painting && you.shiftTypes.find(t => t.id === S.paint);
-  const hint = painting ? (cur ? `Pick a shift below, then tap or drag across days. Now marking: <b>${esc(cur.name)}</b>` : 'Tap or drag across days to clear them. Now: <b>clearing</b>') : '';
-  const alone = g.members.length === 1; // just you so far: make Invite stand out
-
-  $('#app').innerHTML = `
-    <header class="appbar">
-      ${painting ? `<div class="title"><b>${isShifty(you) ? 'Mark your shifts' : 'Mark leave or changes'}</b><small>Saves as you go</small></div><button class="btn dark small" data-act="done">Done</button>`
-        : `<a class="icon-btn" href="/" aria-label="All calendars">‹</a>
-      <button class="title" data-act="group"><b>${esc(g.name)}</b><small>${g.members.length} ${g.members.length === 1 ? 'person' : 'people'} · Settings ›</small></button>
-      <button class="btn small ${alone ? 'primary' : ''}" data-act="share">Invite</button>`}
-    </header>
-    ${you && !painting && showMigrate() ? `<div class="hint row"><span class="grow">Make an account so this calendar works on all your devices.</span><button class="btn primary small" data-act="migrate">Make account</button><button class="icon-btn" data-act="migrate-later" aria-label="Not now">✕</button></div>` : ''}
-    ${you && !painting ? `<div class="toggle" role="group" aria-label="Whose calendar"><button data-view="me" aria-pressed="${view === 'me'}">Just me</button><button data-view="all" aria-pressed="${view === 'all'}">Everyone</button></div>` : ''}
-    <section class="card ${painting ? 'editing' : ''}">
-      <div class="month-row">
-        <h1 class="grow">${MONTHS[S.month]} <span>${S.year}</span></h1>
-        <button class="nav" data-act="prev" aria-label="Previous month">‹</button>
-        <button class="nav today-btn" data-act="today">Today</button>
-        <button class="nav" data-act="next" aria-label="Next month">›</button>
-      </div>
-      ${!painting && view === 'all' && g.members.length > 1 ? `<div class="chips">${g.members.map(m => `<button class="chip ${S.hidden.has(m.id) ? 'off' : ''}" data-toggle="${m.id}" aria-pressed="${!S.hidden.has(m.id)}"><span class="dot" style="--c:${m.color}"></span>${esc(m.name)}</button>`).join('')}</div>` : ''}
-      ${hint ? `<p class="hint">${hint}</p>` : ''}
-      <div class="dow">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div>${d}</div>`).join('')}</div>
+  const title = `${MONTHS[S.month]} <span>${S.year}</span>`;
+  const body = `<div class="dow">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div>${d}</div>`).join('')}</div>
       <div class="grid">${grid}</div>
-      ${tally ? `<div class="tallies"><span>${MONTHS[S.month]} totals</span>${tally}</div>` : ''}
-    </section>
-    ${painting ? '' : `<section class="card" id="day">
-      <div class="day-head"><div class="grow"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</h2><span class="muted small">${when}</span></div>${you ? '<button class="btn small" data-act="add-event">+ Event</button>' : ''}</div>
-      ${freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
-      <div class="list">${rows || `<div class="empty">No one here yet. Tap Invite to send the link to your friends.</div>`}</div>
-    </section>`}
-    <div class="bar"><div class="bar-inner">${bar}</div></div>`;
+      ${tally ? `<div class="tallies"><span>${MONTHS[S.month]} totals</span>${tally}</div>` : ''}`;
+  return { title, body };
+}
+
+// Week (7 columns) or day (1 column) laid out by hour, like a normal calendar.
+function timeView(days, visible, short) {
+  const many = visible.length > 1;
+  const label = x => (many ? `${short[x.m.id]} · ` : '') + x.title;
+  const cols = days.map(ds => {
+    const all = [], timed = [];
+    for (const m of visible) { const d = dayItems(m, ds); all.push(...d.allDay); timed.push(...d.timed); }
+    return { ds, all, timed: layout(timed) };
+  });
+  const wide = days.length === 1;
+  const head = days.length > 1 ? `<div class="tg-head"><div></div>${cols.map(c => { const d = parse(c.ds);
+    return `<button class="tg-day ${c.ds === today() ? 'today' : ''} ${c.ds === S.selected ? 'sel' : ''}" data-goday="${c.ds}"><span>${DOW[d.getDay()]}</span><b>${d.getDate()}</b></button>`; }).join('')}</div>` : '';
+  const allRow = cols.some(c => c.all.length) ? `<div class="tg-all"><div class="tg-gut">all day</div>${cols.map(c => `<div class="tg-allcol">${c.all.map(x =>
+    `<button class="tg-chip ${x.off ? 'offday' : ''} ${x.type === 'event' ? 'evt' : ''}" style="${ink(x.color)}" data-hit="${hit(x)}">${esc(wide ? label(x) : (x.type === 'event' ? x.title : x.code || x.title))}</button>`).join('')}</div>`).join('')}</div>` : '';
+  const gutter = [...Array(24)].map((_, h) => `<div class="tg-h" style="top:${h * HOUR}px">${h ? pad(h) + ':00' : ''}</div>`).join('');
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const body = cols.map(c => `<div class="tg-col" data-col="${c.ds}">${c.ds === today() ? `<div class="tg-now" style="top:${nowMin / 60 * HOUR}px"></div>` : ''}${c.timed.map(x => {
+    const top = x.s / 60 * HOUR, h = Math.max((x.e - x.s) / 60 * HOUR, 22);
+    return `<button class="tg-item ${x.type === 'event' ? 'evt' : ''} ${x.off ? 'offday' : ''}" data-hit="${hit(x)}" data-s="${x.s}" style="${ink(x.color)};top:${top}px;height:${h - 2}px;left:${x.lane / x.lanes * 100}%;width:calc(${100 / x.lanes}% - 2px)">
+      <b>${esc(wide || x.lanes === 1 ? label(x) : (x.code || x.title))}</b>${h > 34 ? `<span>${esc(x.time)}</span>` : ''}</button>`; }).join('')}</div>`).join('');
+  const title = days.length > 1 ? weekTitle(days) : `${parse(days[0]).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} <span>${parse(days[0]).getFullYear()}</span>`;
+  return { title, body: `<div class="tg ${wide ? 'wide' : ''}">${head}${allRow}<div class="tg-body"><div class="tg-grid" style="height:${24 * HOUR}px"><div class="tg-gut">${gutter}</div>${body}</div></div></div>` };
+}
+function weekTitle(days) {
+  const a = parse(days[0]), b = parse(days[6]);
+  const m = d => MONTHS[d.getMonth()].slice(0, 3);
+  return a.getMonth() === b.getMonth() ? `${a.getDate()}–${b.getDate()} ${m(b)}` : `${a.getDate()} ${m(a)}–${b.getDate()} ${m(b)}`;
+}
+// Side by side when things overlap: each item gets a lane, and every item in a clash shares the same lane count.
+function layout(items) {
+  items.sort((a, b) => a.s - b.s || b.e - a.e);
+  let group = [], end = -1;
+  const close = () => { const n = Math.max(...group.map(x => x.lane)) + 1; group.forEach(x => (x.lanes = n)); group = []; };
+  for (const x of items) {
+    if (group.length && x.s >= end) close();
+    const lanes = []; group.forEach(y => { if (y.e > x.s) lanes[y.lane] = true; });
+    x.lane = lanes.findIndex(v => !v); if (x.lane < 0) x.lane = lanes.length;
+    group.push(x); end = Math.max(end, x.e);
+  }
+  if (group.length) close();
+  return items;
+}
+
+// A list of what's coming up, a day at a time, skipping empty days.
+function listView(visible) {
+  const many = visible.length > 1;
+  let out = '', shown = 0;
+  for (let i = 0; i < S.listDays; i++) {
+    const ds = addDays(S.selected, i);
+    const rows = [];
+    for (const m of visible) {
+      const d = dayItems(m, ds);
+      for (const x of [...d.allDay, ...d.timed.filter(x => !x.cont).sort((a, b) => a.s - b.s)]) rows.push(x);
+    }
+    if (!rows.length) continue;
+    shown++;
+    const d = parse(ds);
+    out += `<div class="ag-day ${ds === today() ? 'today' : ''}"><div class="ag-date"><b>${d.getDate()}</b><span>${DOW[d.getDay()]}</span></div><div class="ag-items">${rows.map(x =>
+      `<button class="ag-item" data-hit="${hit(x)}"><span class="badge ${x.off ? 'offday' : ''} ${x.type === 'event' ? 'evb' : ''}" style="${x.type === 'event' ? `--c:${x.color}` : ink(x.color)}">${x.type === 'event' ? (x.ev.start ? esc(x.ev.start) : 'All day') : esc(x.code)}</span><div class="grow"><div class="name">${esc(x.title)}</div><div class="meta">${many ? esc(x.m.name) + ' · ' : ''}${esc(x.time)}${x.type === 'event' && x.ev.repeat ? ' · ↻' : ''}</div></div></button>`).join('')}</div></div>`;
+  }
+  const end = addDays(S.selected, S.listDays - 1);
+  return {
+    title: `Coming up`,
+    body: `<p class="muted small">${fmtDay(S.selected)} to ${fmtDay(end)}</p>${out || '<div class="empty">Nothing on. Tap + to add something.</div>'}
+      <button class="btn block" style="margin-top:12px" data-act="more">Show more</button>`,
+  };
 }
 
 // Shortest unique prefix (1–2 letters) of each member's name for the grid pills.
@@ -897,19 +1048,21 @@ function ruleDialog(r, ctx = calendarHours()) {
 }
 
 const EV_EMOJI = ['🎂', '🍽️', '🎉', '🩺', '✈️', '🏋️', '⚽', '🎬', '💍', '📚'];
-function eventDialog(ev) {
+function eventDialog(ev, preset = {}) {
   const m = me();
   const isNew = !ev;
-  ev = ev || { id: rid(), title: '', date: S.selected, until: '', start: '18:00', end: '20:00', busy: false, private: false };
+  ev = ev || { id: rid(), title: '', date: S.selected, until: '', start: '18:00', end: '20:00', busy: false, private: false, repeat: '', repeatUntil: '', ...preset };
   const title = isNew ? '' : evTitle(m, ev);
   openDialog(`${head(isNew ? 'New event' : 'Edit event')}
     <form id="ef">
       <label for="et">What's on?</label><input id="et" name="title" value="${esc(title)}" maxlength="60" placeholder="e.g. Sam's birthday" required>
       <div class="emoji-row"><span>add</span>${EV_EMOJI.map(e => `<button type="button" data-ev-emoji="${e}" aria-label="Add ${e}">${e}</button>`).join('')}</div>
       <div class="row"><div class="grow"><label for="ed">Date</label><input id="ed" type="date" name="date" value="${ev.date}" required></div>
-        <div class="grow"><label for="eu">Until (optional)</label><input id="eu" type="date" name="until" value="${ev.until}"></div></div>
+        <div class="grow"><label for="eu">Ends (if longer)</label><input id="eu" type="date" name="until" value="${ev.until}"></div></div>
       <div class="row" id="etimes" ${ev.start || isNew ? '' : 'hidden'}><div class="grow"><label for="es">Starts</label><input id="es" type="time" name="start" value="${ev.start || '18:00'}"></div><div class="grow"><label for="ee">Ends</label><input id="ee" type="time" name="end" value="${ev.end || '20:00'}"></div></div>
       <label class="check"><input type="checkbox" name="allday" ${ev.start || isNew ? '' : 'checked'}> All day</label>
+      <div class="row"><div class="grow"><label for="er">Repeats</label><select id="er" name="repeat"><option value="">Doesn't repeat</option>${Object.entries(REPEAT_TEXT).map(([k, v]) => `<option value="${k}" ${ev.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+        <div class="grow" id="eru" ${ev.repeat ? '' : 'hidden'}><label for="eru1">Stop on (optional)</label><input id="eru1" type="date" name="repeatUntil" value="${ev.repeatUntil || ''}"></div></div>
       <label class="check"><input type="checkbox" name="busy" ${ev.busy ? 'checked' : ''}> I'm not free then</label>
       <label class="check"><input type="checkbox" name="private" ${ev.private ? 'checked' : ''}> Keep it private (friends see "Busy")</label>
       <p class="field-hint" id="privnote" ${ev.private ? '' : 'hidden'}>${U ? 'Only you can see the details, on any phone you sign in on.' : 'The details stay on this phone only.'}</p>
@@ -920,6 +1073,7 @@ function eventDialog(ev) {
     f.busy.onchange = () => { busyTouched = true; };
     f.allday.onchange = () => { el.querySelector('#etimes').hidden = f.allday.checked; if (!busyTouched) f.busy.checked = f.allday.checked; };
     f.private.onchange = () => { el.querySelector('#privnote').hidden = !f.private.checked; };
+    f.repeat.onchange = () => { el.querySelector('#eru').hidden = !f.repeat.value; };
     el.querySelectorAll('[data-ev-emoji]').forEach(b => b.onclick = () => {
       const rest = f.title.value.replace(new RegExp('^(' + EV_EMOJI.join('|') + ')\\s*'), '');
       f.title.value = `${b.dataset.evEmoji} ${rest}`; f.title.focus();
@@ -931,7 +1085,8 @@ function eventDialog(ev) {
     });
     f.onsubmit = async e => {
       e.preventDefault();
-      if (f.until.value && f.until.value < f.date.value) return toast('"Until" must be after the start date');
+      if (f.until.value && f.until.value < f.date.value) return toast('The end date must be after the start date');
+      if (f.repeat.value && f.repeatUntil.value && f.repeatUntil.value <= f.date.value) return toast('"Stop on" must be after the first date');
       const priv = f.private.checked;
       // Save the real title to the account first, so the calendar shows it straight away.
       if (priv || secrets()[ev.id]) {
@@ -939,9 +1094,62 @@ function eventDialog(ev) {
         catch (err) { return toast(err.message); }
       }
       closeDialog();
-      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, busy: f.busy.checked, private: priv } });
+      await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, busy: f.busy.checked, private: priv, repeat: f.repeat.value, repeatUntil: f.repeat.value ? f.repeatUntil.value : '', skip: ev.skip || [] } });
       toast(priv ? 'Saved. Friends see "Busy".' : 'Saved');
     };
+  });
+}
+
+// Tap anything on the calendar: see what it is first, then change it if it's yours.
+function itemDialog(x) {
+  const mine = x.m.id === me()?.id;
+  if (x.type === 'event') return eventDetails(x.m, x.ev);
+  const when = `${fmtDay(x.ds)} · ${x.time}`;
+  openDialog(`${head(esc(x.title))}
+    <div class="detail"><span class="badge ${x.off ? 'offday' : ''}" style="${ink(x.color)}">${esc(x.code)}</span><div><div class="name">${esc(when)}</div><div class="meta"><span class="dot" style="--c:${x.m.color}"></span> ${esc(x.m.name)}${x.type === 'rule' ? ' · regular hours' : ''}${x.off ? ' · day off' : ''}</div></div></div>
+    <div class="actions">${mine ? `<button class="btn primary" data-change>Change this day</button>` : '<button class="btn" data-close>Close</button>'}</div>`, el => {
+    el.querySelector('[data-change]')?.addEventListener('click', () => pickDialog(x.ds));
+  });
+}
+function eventDetails(m, occ) {
+  const mine = m.id === me()?.id;
+  const ev = (m.events || []).find(e => e.id === occ.id) || occ;
+  const day = occ.occ || ev.date;
+  const end = ev.until ? addDays(day, span(ev)) : '';
+  const lines = [
+    `${fmtDay(day)}${end ? ` to ${fmtDay(end)}` : ''} · ${evTime(ev)}`,
+    repeatText(ev) && `↻ ${repeatText(ev)}`,
+    ev.busy && 'Not free then',
+    ev.private && (mine ? '🔒 Private. Friends see "Busy"' : ''),
+  ].filter(Boolean);
+  openDialog(`${head(esc(evTitle(m, ev)))}
+    <div class="detail-lines">${lines.map(l => `<p>${esc(l)}</p>`).join('')}<p class="meta"><span class="dot" style="--c:${m.color}"></span> ${esc(m.name)}</p></div>
+    <div class="actions" id="evact">${mine ? `<button class="btn danger" data-del>Delete</button><span class="grow"></span><button class="btn primary" data-edit>Edit</button>` : '<button class="btn" data-close>Close</button>'}</div>`, el => {
+    el.querySelector('[data-edit]')?.addEventListener('click', () => eventDialog(ev));
+    el.querySelector('[data-del]')?.addEventListener('click', () => {
+      const all = async () => { closeDialog(); await op({ type: 'deleteEvent', memberId: m.id, eventId: ev.id }); if (ev.private) setSecret(ev.id, null).catch(() => {}); toast('Deleted'); };
+      if (!ev.repeat) { if (confirm(`Delete "${evTitle(m, ev)}"?`)) all(); return; }
+      el.querySelector('#evact').innerHTML = `<p class="grow small">Delete which?</p><button class="btn" data-one>Just this one</button><button class="btn danger" data-all>Every repeat</button>`;
+      el.querySelector('[data-all]').onclick = all;
+      el.querySelector('[data-one]').onclick = async () => {
+        closeDialog();
+        await op({ type: 'saveEvent', memberId: m.id, event: { ...ev, skip: [...(ev.skip || []), day] } });
+        toast('Deleted that day');
+      };
+    });
+  });
+}
+function addSheet(preset = {}) {
+  const ds = preset.date || S.selected;
+  openDialog(`${head(`Add to ${esc(fmtDay(ds))}`)}
+    <div class="list">
+      <button class="item" data-add="event"><span class="badge evb" style="--c:${me().color}">＋</span><div class="grow"><div class="name">Event</div><div class="meta">Dinner, birthday, appointment, trip</div></div><span class="go">›</span></button>
+      <button class="item" data-add="shift"><span class="badge" style="${ink(me().shiftTypes[0]?.color || '#2e4a6b')}">${esc(me().shiftTypes[0]?.code || 'D')}</span><div class="grow"><div class="name">${isShifty(me()) ? 'Shift or day off' : 'Leave or a change'}</div><div class="meta">Just this day</div></div><span class="go">›</span></button>
+      <button class="item" data-add="paint"><span class="badge offday" style="--c:var(--ink)">▦</span><div class="grow"><div class="name">${isShifty(me()) ? 'Lots of shifts' : 'Lots of days'}</div><div class="meta">Tap or drag across the month</div></div><span class="go">›</span></button>
+    </div>`, el => {
+    el.querySelector('[data-add=event]').onclick = () => eventDialog(null, { ...preset, date: ds });
+    el.querySelector('[data-add=shift]').onclick = () => pickDialog(ds);
+    el.querySelector('[data-add=paint]').onclick = () => { closeDialog(); S.selected = ds; startPaint(); render(); scrollTo(0, 0); };
   });
 }
 
@@ -1141,6 +1349,9 @@ $('#app').addEventListener('click', async e => {
     return;
   }
   if (d.paint !== undefined) { S.paint = d.paint || null; return render(); }
+  if (d.mode) { S.mode = d.mode; store.set('mode:' + groupId, d.mode); S.tgScroll = null; S.listDays = 30; return render(); }
+  if (d.goday) { S.selected = d.goday; S.mode = 'day'; store.set('mode:' + groupId, 'day'); return render(); }
+  if (d.hit) return itemDialog(HITS[+d.hit]);
   if (d.view) { setView(d.view); return render(); }
   if (d.toggle) {
     S.hidden.has(d.toggle) ? S.hidden.delete(d.toggle) : S.hidden.add(d.toggle);
@@ -1162,7 +1373,6 @@ $('#app').addEventListener('click', async e => {
   }
   if (d.rm !== undefined && S.wiz) { readStep(); S.wiz.draft.shiftTypes.splice(+d.rm, 1); return render(); }
   if ('pick' in d) return pickDialog(S.selected);
-  if (d.event) return eventDialog((me().events || []).find(x => x.id === d.event));
   switch (d.act) {
     case 'start': return startWizard();
     case 'migrate': return startWizard(store.get('profile', null) || (me() ? profileFrom(me()) : null));
@@ -1175,16 +1385,38 @@ $('#app').addEventListener('click', async e => {
     case 'join-as': t.disabled = true; return joinGroup(groupId);
     case 'peek': S.peek = true; return render();
     case 'unpeek': S.peek = false; return render();
-    case 'prev': S.month--; if (S.month < 0) { S.month = 11; S.year--; } return render();
-    case 'next': S.month++; if (S.month > 11) { S.month = 0; S.year++; } return render();
-    case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); return render();
+    case 'prev': return step(-1);
+    case 'next': return step(1);
+    case 'add': return addSheet();
+    case 'more': S.listDays += 30; return render();
+    case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); S.tgScroll = null; return render();
     case 'edit': startPaint(); render(); return scrollTo(0, 0);
     case 'done': S.paint = undefined; toast('Saved'); return render();
-    case 'add-event': return eventDialog();
     case 'me': return meDialog();
     case 'group': return groupDialog();
     case 'share': return share();
   }
+});
+
+// Back or forward by a month, week, day, or (in the list) a week.
+function step(n) {
+  if (S.mode === 'month' || S.paint !== undefined) {
+    S.month += n; if (S.month < 0) { S.month = 11; S.year--; } if (S.month > 11) { S.month = 0; S.year++; }
+    const t = today(), inMonth = t.slice(0, 7) === `${S.year}-${pad(S.month + 1)}`;
+    S.selected = inMonth ? t : `${S.year}-${pad(S.month + 1)}-01`;
+  } else {
+    S.selected = addDays(S.selected, n * (S.mode === 'day' ? 1 : 7));
+    const d = parse(S.selected); S.year = d.getFullYear(); S.month = d.getMonth();
+  }
+  render();
+}
+
+// Tap an empty time in the week or day view to add something there.
+$('#app').addEventListener('click', e => {
+  if (e.target.closest('button, a') || !me()) return;
+  const col = e.target.closest('[data-col]'); if (!col) return;
+  const h = Math.min(23, Math.floor((e.clientY - col.getBoundingClientRect().top) / HOUR));
+  addSheet({ date: col.dataset.col, start: `${pad(h)}:00`, end: `${pad(Math.min(h + 1, 23))}:${h + 1 > 23 ? '59' : '00'}` });
 });
 
 // paint: tap or drag across days. The first day decides whether we add or remove.
@@ -1220,11 +1452,12 @@ function endDrag() {
 
 // swipe between months
 let touchX = null;
-$('#app').addEventListener('touchstart', e => { if (e.target.closest('.grid') && S.paint === undefined) touchX = e.touches[0].clientX; }, { passive: true });
+let touchY = null;
+$('#app').addEventListener('touchstart', e => { if (e.target.closest('.grid, .tg') && S.paint === undefined) { touchX = e.touches[0].clientX; touchY = e.touches[0].clientY; } }, { passive: true });
 $('#app').addEventListener('touchend', e => {
   if (touchX === null) return;
-  const dx = e.changedTouches[0].clientX - touchX; touchX = null;
-  if (Math.abs(dx) > 60) $(`[data-act=${dx < 0 ? 'next' : 'prev'}]`)?.click();
+  const dx = e.changedTouches[0].clientX - touchX, dy = e.changedTouches[0].clientY - touchY; touchX = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) step(dx < 0 ? 1 : -1);
 });
 
 // Show or hide a password, in the page or in a dialog.

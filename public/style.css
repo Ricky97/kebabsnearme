@@ -242,3 +242,56 @@ dialog .section > .item { margin-top: 6px; }
 .acc-open p { font-size: 15px; color: var(--ink-soft); margin-top: 4px; }
 .danger-item .name { color: #a3341c; }
 @media (max-width: 374px) { .month-row h1 span { display: block; font-size: 15px; line-height: 1.2; } }
+
+/* ---------- normal-calendar views: month / week / day / list ---------- */
+.modes { display: flex; gap: 4px; background: var(--paper-2); border-radius: 12px; padding: 3px; margin-bottom: 12px; }
+.modes button { flex: 1; min-height: 44px; border-radius: 9px; font-size: 15px; font-weight: 500; color: var(--ink-soft); }
+.modes button[aria-pressed=true] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(42, 34, 28, .15); }
+.fab { flex: none !important; width: 56px; min-height: 56px; height: 56px; padding: 0; border-radius: 50%; font-size: 30px; font-weight: 400; line-height: 1; }
+
+/* week and day: time grid */
+.tg { margin: 0 -6px; }
+.tg-head, .tg-all, .tg-grid { display: grid; grid-template-columns: 40px repeat(var(--n, 7), 1fr); }
+.tg.wide .tg-head, .tg.wide .tg-all, .tg.wide .tg-grid { grid-template-columns: 48px 1fr; }
+.tg-day { display: flex; flex-direction: column; align-items: center; min-height: 48px; padding: 2px 0; border-radius: 10px; }
+.tg-day span { font-size: 12px; color: var(--ink-soft); }
+.tg-day b { font-size: 17px; font-weight: 500; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; }
+.tg-day.today b { background: var(--ink); color: var(--paper); }
+.tg-day.sel { background: #f6eee0; box-shadow: inset 0 0 0 2px var(--orange); }
+.tg-all { border-top: 1px solid var(--line); border-bottom: 1.5px solid var(--ink); padding: 3px 0; }
+.tg-allcol { display: flex; flex-direction: column; gap: 2px; padding: 0 1px; min-width: 0; }
+.tg-chip { font: 500 11px/18px var(--sans); border-radius: 5px; padding: 0 4px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--c); color: var(--fg); min-height: 22px; }
+.tg.wide .tg-chip { font-size: 14px; min-height: 30px; padding: 0 8px; }
+.tg-chip.offday { background: none; color: var(--ink); border: 1.5px dashed var(--c); }
+.tg-chip.evt, .tg-item.evt { background: color-mix(in srgb, var(--c) 18%, #fff); color: var(--ink); border-left: 3px solid var(--c); }
+.tg-gut { font-size: 10px; color: var(--ink-soft); text-align: right; padding-right: 4px; position: relative; }
+.tg-all .tg-gut { align-self: center; line-height: 1.1; }
+.tg-body { max-height: max(360px, calc(100vh - 360px)); overflow-y: auto; overscroll-behavior: contain; }
+.tg-h { position: absolute; right: 4px; transform: translateY(-50%); font-size: 11px; }
+.tg-col { position: relative; border-left: 1px solid var(--line); background: repeating-linear-gradient(to bottom, transparent 0 43px, var(--line) 43px 44px); cursor: copy; }
+.tg-item { position: absolute; overflow: hidden; border-radius: 6px; padding: 2px 4px; text-align: left; background: var(--c); color: var(--fg); font-size: 11px; line-height: 1.2; display: flex; flex-direction: column; box-shadow: 0 0 0 1px var(--card); cursor: pointer; }
+.tg-item b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tg-item span { opacity: .85; font-size: 10px; }
+.tg.wide .tg-item { font-size: 14px; padding: 4px 8px; }
+.tg.wide .tg-item span { font-size: 13px; }
+.tg-item.offday { background: var(--card); color: var(--ink); border: 1.5px dashed var(--c); }
+.tg-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--orange); z-index: 2; pointer-events: none; }
+.tg-now::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--orange); }
+
+/* list */
+.ag-day { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.ag-date { width: 40px; flex: none; text-align: center; padding-top: 6px; }
+.ag-date b { display: block; font-size: 22px; font-weight: 600; line-height: 1; }
+.ag-date span { font-size: 13px; color: var(--ink-soft); }
+.ag-day.today .ag-date b { color: var(--orange); }
+.ag-items { flex: 1; min-width: 0; }
+.ag-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 4px 0; text-align: left; }
+.ag-item .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag-item .meta { font-size: 14px; color: var(--ink-soft); }
+
+/* details */
+.detail { display: flex; gap: 14px; align-items: center; margin-top: 8px; }
+.detail .meta, .detail-lines .meta { color: var(--ink-soft); font-size: 15px; display: flex; align-items: center; gap: 6px; }
+.detail-lines p { margin-top: 8px; font-size: 17px; }
+
+.month-row h1.short { font-size: clamp(19px, 5.4vw, 32px); }

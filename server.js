@@ -245,6 +245,7 @@ function cleanRule(r) {
 
 // Life events: a dinner, a birthday, a trip. Private ones are stored as "Busy";
 // the real title only stays on the owner's phone.
+const REPEATS = ['daily', 'weekly', 'fortnightly', 'monthly', 'yearly'];
 function cleanEvent(e) {
   const d = date(e.date) || new Date().toISOString().slice(0, 10);
   const until = date(e.until);
@@ -258,6 +259,10 @@ function cleanEvent(e) {
     end: timed ? time(e.end, '') : '',
     busy: !!e.busy,
     private: !!e.private,
+    // Repeats: every day/week/2 weeks/month/year, optionally stopping on a date. "skip" holds deleted repeats.
+    repeat: REPEATS.includes(e.repeat) ? e.repeat : '',
+    repeatUntil: REPEATS.includes(e.repeat) && date(e.repeatUntil) > d ? date(e.repeatUntil) : '',
+    skip: REPEATS.includes(e.repeat) && Array.isArray(e.skip) ? [...new Set(e.skip.map(date).filter(Boolean))].slice(-200) : [],
   };
 }
 
