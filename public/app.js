@@ -13,8 +13,9 @@ const rid = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), b => 'ab
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEK = [1, 2, 3, 4, 5, 6, 0];
-// Mid-century inks: tomato, coral, mustard, teal, sky, navy, plum, rose, charcoal
-const COLORS = ['#c8553d', '#e58a5c', '#e0a73a', '#2f7d79', '#5b8fb9', '#2e4a6b', '#7d4e7a', '#c97a92', '#45403a'];
+// Mid-century inks, ordered so the next free colour in a calendar looks clearly different from the last.
+// tomato, teal, mustard, navy, rose, sky, plum, coral, charcoal
+const COLORS = ['#c8553d', '#2f7d79', '#e0a73a', '#2e4a6b', '#c97a92', '#5b8fb9', '#7d4e7a', '#e58a5c', '#45403a'];
 
 // Text colour with the best contrast on a given background.
 function fg(hex) {
@@ -25,7 +26,7 @@ function fg(hex) {
 const EMOJI = ['☀️', '🌅', '🌙', '🦉', '🏖️', '✈️', '🤒', '🏠', '💼', '🎓'];
 const seg = new Intl.Segmenter();
 const chars = (v, n) => [...seg.segment(v)].slice(0, n).map(x => x.segment).join('');
-const emojiRow = () => `<div class="emoji-row" aria-label="Use an emoji as the code"><span>or pick</span>${EMOJI.map(e => `<button type="button" data-emoji="${e}" aria-label="Use ${e}">${e}</button>`).join('')}</div>`;
+const emojiRow = () => `<div class="emoji-row" aria-label="Or use an emoji"><span>or</span>${EMOJI.map(e => `<button type="button" data-emoji="${e}" aria-label="Use ${e}">${e}</button>`).join('')}</div>`;
 // Fill the code box next to a tapped emoji, and keep typed codes to 3 characters.
 function wireCodes(root) {
   root.addEventListener('click', e => {
@@ -41,9 +42,11 @@ function wireCodes(root) {
 }
 const ink = c => `--c:${c};--fg:${fg(c)}`;
 
+// The toast is a popover, so it shows on top of an open dialog too.
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200);
+  if (t.showPopover) { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); }
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.classList.remove('show'); if (t.hidePopover && t.matches(':popover-open')) t.hidePopover(); }, 2600);
 }
 
 // ---------- account ----------
@@ -169,6 +172,12 @@ const fmtDay = ds => parse(ds).toLocaleDateString(undefined, { weekday: 'short',
 const hours = e => (e.start && e.end ? `${e.start}–${e.end}` : 'All day');
 // 09:00–17:30 -> 9–17:30, to fit in a calendar cell
 const shortHours = e => [e.start, e.end].map(t => t.replace(/^0/, '').replace(/:00$/, '')).join('–');
+// "Alice", "Alice and Bob", "Alice, Bob and 3 more" (escaped)
+const namesList = names => {
+  const n = names.map(esc);
+  if (n.length <= 3) return n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}` : n[0] || '';
+  return `${n.slice(0, 2).join(', ')} and ${n.length - 2} more`;
+};
 const dayList = days => days.slice().sort((a, b) => WEEK.indexOf(a) - WEEK.indexOf(b)).map(d => DOW[d]).join(', ');
 
 // ---------- profile (lives on this phone, copied into each calendar you join) ----------
@@ -180,7 +189,10 @@ function defaultShiftTypes() {
     { id: rid(), code: 'L', name: 'Leave', start: '', end: '', color: '#2f7d79', off: true },
   ];
 }
-const defaultRule = () => ({ id: rid(), label: 'Work', days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', every: 1, from: today(), until: '' });
+// Starts 12 weeks back (a whole number of 1, 2, 3 and 4 week cycles from this week),
+// so the earlier days of this month show your hours too and "every 2 weeks" still counts from this week.
+const ruleStart = () => { const d = mondayOf(today()); d.setDate(d.getDate() - 84); return ymd(d); };
+const defaultRule = () => ({ id: rid(), label: 'Work', days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', every: 1, from: ruleStart(), until: '' });
 // Your profile is the signed-in user. Signed out, an old profile from before accounts may still be on this phone.
 const getProfile = () => U || store.get('profile', null);
 function profileFrom(m) {
@@ -246,7 +258,9 @@ async function refresh(force, silent) {
       joinGroup(groupId);
     }
   } catch (e) {
-    if (!S.group) $('#app').innerHTML = `<section class="card"><h1>Calendar not found</h1><p class="muted" style="margin:8px 0 18px">${esc(e.message)}. Check the link, or start a new one.</p><a class="btn primary" href="/">Go home</a></section>`;
+    if (!S.group) $('#app').innerHTML = e.status === 404
+      ? `<section class="card" style="margin-top:20px"><h1>Calendar not found</h1><p class="muted" style="margin:8px 0 18px">This link doesn't work. It may have a typo, or the calendar was deleted. Ask the friend who sent it, or start a new one.</p><a class="btn primary" href="/">Go to my calendars</a></section>`
+      : `<section class="card" style="margin-top:20px"><h1>Can't load this calendar</h1><p class="muted" style="margin:8px 0 18px">${esc(e.message)}</p><button class="btn primary" onclick="location.reload()">Try again</button></section>`;
   } finally { refresh.busy = false; }
 }
 
@@ -307,7 +321,7 @@ function renderHome() {
     ${joinOrCreate(!list.length)}`;
   wireJoinOrCreate();
 }
-const kindLabel = p => p.kind === 'office' ? (p.recurring[0] ? `${dayList(p.recurring[0].days)} · ${p.recurring[0].start}–${p.recurring[0].end}` : 'Set hours') : p.kind === 'none' ? 'Not working' : `Shift worker · ${p.shiftTypes.length} shift types`;
+const kindLabel = p => p.kind === 'office' ? (p.recurring[0] ? `${dayList(p.recurring[0].days)} · ${p.recurring[0].start}–${p.recurring[0].end}` : 'Set hours') : p.kind === 'none' ? 'Not working' : 'Works shifts';
 
 function joinOrCreate(first) {
   return `<section class="card" ${first ? '' : 'style="margin-top:14px"'}>
@@ -346,7 +360,7 @@ async function joinGroup(id) {
     if (!U) store.set('me:' + id, result);
     store.set('view:' + id, 'me');
     store.set('fresh:' + id, true);
-    if (id === groupId) { S.me = result; S.view = 'me'; S.wiz = null; S.peek = false; await refresh(true); welcome(); }
+    if (id === groupId) { S.me = result; S.view = 'me'; S.wiz = null; S.peek = false; await refresh(true); scrollTo(0, 0); welcome(); }
     else location.href = '/g/' + id;
   } catch (err) { toast(err.message); render(); }
 }
@@ -356,8 +370,15 @@ function welcome() {
   if (!store.get('fresh:' + groupId, false) || !me()) return;
   store.set('fresh:' + groupId, false);
   const m = me();
-  if ((m.kind || 'shift') === 'shift') { S.paint = m.shiftTypes[0]?.id ?? null; render(); }
+  if ((m.kind || 'shift') === 'shift') { startPaint(); render(); }
   else toast(`You're in. This is your calendar.`);
+}
+const isShifty = m => (m.kind || 'shift') === 'shift';
+// Shift types in the order the marking bar shows them. Office hours and not working: days off (Leave) first.
+const paintTypes = m => (isShifty(m) ? m.shiftTypes : [...m.shiftTypes.filter(t => t.off), ...m.shiftTypes.filter(t => !t.off)]);
+function startPaint() {
+  S.paint = paintTypes(me())[0]?.id ?? null;
+  S.year = parse(S.selected).getFullYear(); S.month = parse(S.selected).getMonth();
 }
 
 // ---------- invite (opened a shared link, not joined yet) ----------
@@ -369,14 +390,14 @@ function renderInvite() {
     <section class="card">
       <span class="kicker">You're invited</span>
       <h1 style="font-size:32px;margin:6px 0 8px">${esc(g.name)}</h1>
-      <p class="muted">${g.members.length ? `${g.members.length} ${g.members.length === 1 ? 'person shares' : 'people share'} their hours here.` : 'Nobody has joined yet. Be the first.'}</p>
+      <p class="muted">${g.members.length ? `${namesList(g.members.map(m => m.name))} ${g.members.length === 1 ? 'shares' : 'share'} their hours here.` : 'Nobody has joined yet. Be the first.'}</p>
       <div style="margin-top:20px;display:grid;gap:10px">
         ${U ? `<button class="btn primary block" data-act="join-as">Join as ${esc(U.name)}</button><p class="muted small" style="text-align:center">Signed in as ${esc(U.username)}. <button class="btn quiet small" data-act="account">My account</button></p>`
-            : `<button class="btn primary block" data-act="start">Get started</button><p class="muted small" style="text-align:center">1. Profile · 2. Working hours · 3. Join</p>
+            : `<button class="btn primary block" data-act="start">Join this calendar</button><p class="muted small" style="text-align:center">Takes a minute. Add your name and hours, and you're in.</p>
                <p class="signin-line">Already have an account? <button class="btn quiet small" data-act="signin">Sign in</button></p>`}
       </div>
     </section>
-    ${g.members.length ? `<section class="card"><h3>Already joined on another phone?</h3><p class="muted small">Tap your name.</p>
+    ${g.members.length ? `<section class="card"><h3>Already in this calendar?</h3><p class="muted small">Tap your name to use it on this phone.</p>
       <div class="list">${g.members.map(m => `<button class="item" data-claim="${m.id}"><span class="dot" style="--c:${m.color}"></span><span class="grow name">${esc(m.name)}</span><span class="go">That's me ›</span></button>`).join('')}</div></section>` : ''}
     ${g.members.length ? `<p style="text-align:center;margin-top:14px"><button class="btn quiet" data-act="peek">Just have a look first</button></p>` : ''}`;
 }
@@ -417,7 +438,7 @@ function renderSignin() {
   const s = S.signin;
   const body = s.mode === 'code' ? `
     <form id="sf"><span class="kicker">Welcome back</span><h1>Sign in with a code</h1>
-      <p class="lede">On your other phone, open <b>My account</b> and tap <b>Get a sign-in code</b>. Then type the code here.</p>
+      <p class="lede">On a phone where you're signed in, open <b>My account</b> and tap <b>Get a sign-in code</b>. Then type the code here.</p>
       ${errBox(s.error)}
       <label for="scode">Code</label>
       <input id="scode" name="signcode" class="code-input" maxlength="6" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABC123" required ${s.error ? 'aria-invalid="true"' : ''}>
@@ -490,15 +511,15 @@ function renderWizard() {
   } else if (step === 2) {
     let inner;
     if (d.kind === 'shift') {
-      inner = `<h1>Set your shift times</h1><p class="lede">Check these match your roster. You'll mark which days you work in the next step.</p>
+      inner = `<h1>Set your shift times</h1><p class="lede">Check these match your roster. You'll mark which days you work once you're in.</p>
         ${d.shiftTypes.map((t, i) => `<div class="shift-edit" data-i="${i}">
-          <div class="top"><div style="width:76px"><label>Code</label><input name="code" value="${esc(t.code)}" maxlength="12" required></div>
+          <div class="top"><div style="width:84px"><label>Shows as</label><input name="code" value="${esc(t.code)}" maxlength="12" required aria-label="Shows as on the calendar"></div>
             <div class="grow"><label>Name</label><input name="sname" value="${esc(t.name)}" maxlength="30" required></div>
             <button type="button" class="icon-btn" data-rm="${i}" aria-label="Remove ${esc(t.name)}">✕</button></div>
           ${emojiRow()}
           <div class="times" ${t.start ? '' : 'hidden'}><div><label>Starts</label><input type="time" name="start" value="${t.start || '09:00'}"></div><div><label>Ends</label><input type="time" name="end" value="${t.end || '17:00'}"></div></div>
-          <label class="check"><input type="checkbox" name="allday" ${t.start ? '' : 'checked'}> All day</label>
-          <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> A day off (leave, holiday)</label>
+          <div class="checks"><label class="check"><input type="checkbox" name="allday" ${t.start ? '' : 'checked'}> All day</label>
+          <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> Day off</label></div>
         </div>`).join('')}
         <button type="button" class="btn small" style="margin-top:12px" data-wiz="addshift">+ Add a shift</button>`;
     } else if (d.kind === 'office') {
@@ -518,7 +539,6 @@ function renderWizard() {
     const g = S.group;
     body = `<span class="kicker">Step 3 of 3</span><h1>Join a shared calendar</h1>
       <p class="done-note">Your account is ready. You're signed in as <b>${esc(U.username)}</b>.</p>
-      <div class="card" style="margin:14px 0 0;box-shadow:none;border:1.5px solid var(--line)"><div class="row"><span class="dot" style="--c:${U.color};width:20px;height:20px"></span><div class="grow"><b>${esc(U.name)}</b><div class="muted small">${kindLabel(U)}</div></div></div></div>
       ${g ? `<p class="lede" style="margin-top:18px">You're joining <b style="color:var(--ink)">${esc(g.name)}</b>. Everyone there will see your hours.</p>
         <div class="wiz-actions"><button type="button" class="btn" data-wiz="later">Not now</button><button class="btn primary" data-wiz="join">Join calendar</button></div>`
       : `<div style="margin-top:14px">${joinOrCreate(true).replace('class="card"', 'class=""')}</div>
@@ -664,13 +684,18 @@ function renderCalendar() {
   const rows = visible.map(m => {
     const es = entries(m, S.selected);
     const mine = m.id === me()?.id;
-    const who = visible.length > 1 ? `${esc(m.name)} · ` : '';
-    const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span><div class="grow"><div class="name">${esc(e.name)}</div><div class="meta">${who}${esc(hours(e))}</div></div>`).join('')
-      : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow"><div class="name">Free</div><div class="meta">${esc(m.name)}</div></div>`;
+    const many = visible.length > 1;
+    const who = many ? `${esc(m.name)} · ` : '';
+    // With more than one person, lead with who it is, so "who's free" reads down the list.
+    const body = es.length ? es.map(e => `<span class="badge ${e.off ? 'offday' : ''}" style="${ink(e.color)}">${esc(e.code)}</span><div class="grow">${many
+        ? `<div class="name">${esc(m.name)}</div><div class="meta">${esc(e.name)} · ${esc(hours(e))}</div>`
+        : `<div class="name">${esc(e.name)}</div><div class="meta">${esc(hours(e))}</div>`}</div>`).join('')
+      : `<span class="badge offday" style="--c:${m.color}">–</span><div class="grow">${many ? `<div class="name">${esc(m.name)}</div><div class="meta">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div>`
+        : `<div class="name">${isFree(m, S.selected) ? 'Free' : 'Not working'}</div><div class="meta">No shift</div>`}</div>`;
     const evRows = eventsOn(m, S.selected).map(ev => {
       const tag = mine ? 'button' : 'div';
       const extra = [ev.until ? `until ${fmtDay(ev.until)}` : '', ev.busy ? 'not free' : '', ev.private && mine ? '🔒 only you see this' : ''].filter(Boolean).join(' · ');
-      return `<${tag} class="item" ${mine ? `data-event="${ev.id}"` : ''}><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'Day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div>${mine ? '<span class="go">Edit ›</span>' : ''}</${tag}>`;
+      return `<${tag} class="item" ${mine ? `data-event="${ev.id}"` : ''}><span class="badge evb" style="--c:${m.color}">${ev.start ? esc(ev.start) : 'All day'}</span><div class="grow"><div class="name">${esc(evTitle(m, ev))}</div><div class="meta">${who}${esc(evTime(ev))}${extra ? ' · ' + extra : ''}</div></div>${mine ? '<span class="go">Edit ›</span>' : ''}</${tag}>`;
     }).join('');
     return `<${mine ? 'button data-pick' : 'div'} class="item">${body}${mine ? '<span class="go">Change ›</span>' : ''}</${mine ? 'button' : 'div'}>${evRows}`;
   }).join('');
@@ -678,22 +703,23 @@ function renderCalendar() {
   // bottom bar
   let bar;
   if (painting) {
-    bar = `<div class="palette">${you.shiftTypes.map(t => `<button class="paint ${S.paint === t.id ? 'on' : ''} ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-paint="${t.id}" aria-pressed="${S.paint === t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('')}
+    bar = `<div class="palette">${paintTypes(you).map(t => `<button class="paint ${S.paint === t.id ? 'on' : ''} ${t.off ? 'offday' : ''}" style="${ink(t.color)}" data-paint="${t.id}" aria-pressed="${S.paint === t.id}"><b>${esc(t.code)}</b><span>${esc(t.name)}</span></button>`).join('')}
       <button class="paint erase ${S.paint === null ? 'on' : ''}" data-paint="" aria-pressed="${S.paint === null}"><b>✕</b><span>Clear</span></button></div>`;
   } else if (you) {
-    bar = `<button class="btn primary" data-act="edit">${(you.kind || 'shift') === 'shift' ? 'Mark my shifts' : 'Mark leave or changes'}</button><button class="btn" data-act="me" aria-label="My profile and hours"><span class="dot" style="--c:${you.color}"></span>${esc(you.name)}</button>`;
+    bar = `<button class="btn primary" data-act="edit">${isShifty(you) ? 'Mark my shifts' : 'Mark leave or changes'}</button><button class="btn me-btn" data-act="me" aria-label="My shifts and hours"><span class="dot" style="--c:${you.color}"></span><span class="me-name">${esc(you.name)}</span></button>`;
   } else {
     bar = `<button class="btn primary" data-act="unpeek">Join this calendar</button>`;
   }
   const cur = painting && you.shiftTypes.find(t => t.id === S.paint);
-  const hint = painting ? (cur ? `Pick a shift below, then tap or drag across the days you work it. Tap a day again to remove it.<br><b>Now marking: ${esc(cur.name)}</b>` : '<b>Clearing:</b> tap or drag across days to clear them.') : '';
+  const hint = painting ? (cur ? `Pick a shift below, then tap or drag across days. Now marking: <b>${esc(cur.name)}</b>` : 'Tap or drag across days to clear them. Now: <b>clearing</b>') : '';
+  const alone = g.members.length === 1; // just you so far: make Invite stand out
 
   $('#app').innerHTML = `
     <header class="appbar">
-      ${painting ? '<div class="title"><b>Mark your shifts</b><small>Saves as you go</small></div><button class="btn dark small" data-act="done">Done</button>'
+      ${painting ? `<div class="title"><b>${isShifty(you) ? 'Mark your shifts' : 'Mark leave or changes'}</b><small>Saves as you go</small></div><button class="btn dark small" data-act="done">Done</button>`
         : `<a class="icon-btn" href="/" aria-label="All calendars">‹</a>
-      <button class="title" data-act="group"><b>${esc(g.name)}</b><small>${g.members.length} ${g.members.length === 1 ? 'person' : 'people'} · Calendar settings</small></button>
-      <button class="btn small" data-act="share">Invite</button>`}
+      <button class="title" data-act="group"><b>${esc(g.name)}</b><small>${g.members.length} ${g.members.length === 1 ? 'person' : 'people'} · Settings ›</small></button>
+      <button class="btn small ${alone ? 'primary' : ''}" data-act="share">Invite</button>`}
     </header>
     ${you && !painting && showMigrate() ? `<div class="hint row"><span class="grow">Make an account so this calendar works on all your devices.</span><button class="btn primary small" data-act="migrate">Make account</button><button class="icon-btn" data-act="migrate-later" aria-label="Not now">✕</button></div>` : ''}
     ${you && !painting ? `<div class="toggle" role="group" aria-label="Whose calendar"><button data-view="me" aria-pressed="${view === 'me'}">Just me</button><button data-view="all" aria-pressed="${view === 'all'}">Everyone</button></div>` : ''}
@@ -710,8 +736,8 @@ function renderCalendar() {
       <div class="grid">${grid}</div>
       ${tally ? `<div class="tallies"><span>${MONTHS[S.month]} totals</span>${tally}</div>` : ''}
     </section>
-    ${painting ? '' : `<section class="card">
-      <div class="day-head"><div class="grow"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h2><span class="muted small">${when}</span></div>${you ? '<button class="btn small" data-act="add-event">+ Event</button>' : ''}</div>
+    ${painting ? '' : `<section class="card" id="day">
+      <div class="day-head"><div class="grow"><h2>${sel.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</h2><span class="muted small">${when}</span></div>${you ? '<button class="btn small" data-act="add-event">+ Event</button>' : ''}</div>
       ${freeLine ? `<div class="free-line">${freeLine}</div>` : ''}
       <div class="list">${rows || `<div class="empty">No one here yet. Tap Invite to send the link to your friends.</div>`}</div>
     </section>`}
@@ -768,35 +794,35 @@ const accountHours = () => {
 
 function meDialog() {
   const m = me(); if (!m) return;
-  openDialog(`${head('My profile and hours')}
-    ${U ? `<button class="item" data-act-dlg="account"><span class="dot" style="--c:${U.color};width:20px;height:20px"></span><div class="grow"><div class="name">My account</div><div class="meta">Signed in as ${esc(U.username)}. Other devices, password, sign out.</div></div><span class="go">Open ›</span></button>`
-      : `<div class="hint" style="margin-top:8px">Make an account so this calendar works on all your devices. <button class="btn primary small" style="margin-top:10px" data-act-dlg="migrate">Make my account</button></div>`}
-    <form id="prof">
-      <label for="pn">Name</label><input id="pn" name="name" value="${esc(m.name)}" maxlength="24">
-      <label>Colour</label>${colorPicker('color', m.color)}
-      ${U ? '<p class="field-hint">This changes your name and colour in all your calendars.</p>' : ''}
-      <div class="actions"><button class="btn small">Save</button></div>
-    </form>
-    <div class="section"><h3>My shifts</h3>
+  const shifts = `<div class="section"><h3>My shifts</h3>
       <p>What each shift means for you.</p>
       <div class="list">${m.shiftTypes.map(t => `<button class="item" data-type="${t.id}"><span class="badge ${t.off ? 'offday' : ''}" style="${ink(t.color)}">${esc(t.code)}</span><div class="grow"><div class="name">${esc(t.name)}</div><div class="meta">${esc(hours(t))}${t.off ? ' · day off' : ''}</div></div><span class="go">Edit ›</span></button>`).join('')}</div>
       <div class="actions"><button class="btn small" data-type="">+ Add shift</button></div>
-    </div>
-    <div class="section"><h3>Regular hours</h3>
+    </div>`;
+  const regular = `<div class="section"><h3>Regular hours</h3>
       <p>For a set weekly schedule, like office hours. A shift on a day replaces these.</p>
       <div class="list">${m.recurring.map(r => `<button class="item" data-rule="${r.id}"><div class="grow"><div class="name">${esc(r.label)}</div><div class="meta">${dayList(r.days)} · ${r.start}–${r.end}${r.every > 1 ? ` · every ${r.every} weeks` : ''}</div></div><span class="go">Edit ›</span></button>`).join('') || '<div class="empty">None</div>'}</div>
       <div class="actions"><button class="btn small" data-rule="">+ Add regular hours</button></div>
-    </div>
+    </div>`;
+  // Signed in, name and colour live in My account (one place). Signed out (old phones), edit them here.
+  openDialog(`${head('My shifts and hours')}
+    ${U ? `<button class="item" data-act-dlg="account"><span class="dot" style="--c:${U.color};width:20px;height:20px"></span><div class="grow"><div class="name">${esc(U.name)}</div><div class="meta">My account: name, colour, other phones, password, sign out</div></div><span class="go">Open ›</span></button>`
+      : `<div class="hint" style="margin-top:8px">Make an account so this calendar works on all your devices. <button class="btn primary small" style="margin-top:10px" data-act-dlg="migrate">Make my account</button></div>
+    <form id="prof">
+      <label for="pn">Name</label><input id="pn" name="name" value="${esc(m.name)}" maxlength="24">
+      <label>Colour</label>${colorPicker('color', m.color)}
+      <div class="actions"><button class="btn small">Save</button></div>
+    </form>`}
+    ${isShifty(m) ? shifts + regular : regular + shifts}
     <div class="actions" style="justify-content:space-between;margin-top:30px">
       ${U ? '<span></span>' : '<button class="btn quiet small" data-act-dlg="switch">Not you?</button>'}
       <button class="btn danger small" data-act-dlg="leave">Leave this calendar</button>
     </div>`, el => {
     const f = el.querySelector('#prof');
-    f.onsubmit = async e => {
+    if (f) f.onsubmit = async e => {
       e.preventDefault();
-      if (U) {
-        try { await saveMe({ name: f.name.value, color: f.color.value }); await refresh(true); toast('Saved'); } catch (err) { toast(err.message); }
-      } else await op({ type: 'updateMember', memberId: m.id, name: f.name.value, color: f.color.value });
+      await op({ type: 'updateMember', memberId: m.id, name: f.name.value, color: f.color.value });
+      toast('Saved');
       if (me()) meDialog();
     };
     el.querySelectorAll('[data-type]').forEach(b => b.onclick = () => typeDialog(m.shiftTypes.find(t => t.id === b.dataset.type), calendarHours()));
@@ -819,12 +845,12 @@ function typeDialog(t, ctx = calendarHours()) {
   const allDay = !t.start;
   openDialog(`${head(isNew ? 'New shift' : 'Edit shift')}
     <form id="tf">
-      <div class="row"><div style="width:90px"><label for="tc">Code</label><input id="tc" name="code" value="${esc(t.code)}" maxlength="12" placeholder="N" required></div>
+      <div class="row"><div style="width:96px"><label for="tc">Shows as</label><input id="tc" name="code" value="${esc(t.code)}" maxlength="12" placeholder="N" required></div>
       <div class="grow"><label for="tn">Name</label><input id="tn" name="name" value="${esc(t.name)}" maxlength="30" placeholder="Night" required></div></div>
       ${emojiRow()}
       <div class="row" id="times" ${allDay ? 'hidden' : ''}><div class="grow"><label for="ts">Starts</label><input id="ts" type="time" name="start" value="${t.start || '09:00'}"></div><div class="grow"><label for="te">Ends</label><input id="te" type="time" name="end" value="${t.end || '17:00'}"></div></div>
-      <label class="check"><input type="checkbox" name="allday" ${allDay ? 'checked' : ''}> All day</label>
-      <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> A day off (leave, holiday)</label>
+      <div class="checks"><label class="check"><input type="checkbox" name="allday" ${allDay ? 'checked' : ''}> All day</label>
+      <label class="check"><input type="checkbox" name="off" ${t.off ? 'checked' : ''}> Day off</label></div>
       <label>Colour</label>${colorPicker('color', t.color)}
       <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-back>Back</button><button class="btn primary">Save</button></div>
     </form>`, el => {
@@ -884,8 +910,8 @@ function eventDialog(ev) {
         <div class="grow"><label for="eu">Until (optional)</label><input id="eu" type="date" name="until" value="${ev.until}"></div></div>
       <div class="row" id="etimes" ${ev.start || isNew ? '' : 'hidden'}><div class="grow"><label for="es">Starts</label><input id="es" type="time" name="start" value="${ev.start || '18:00'}"></div><div class="grow"><label for="ee">Ends</label><input id="ee" type="time" name="end" value="${ev.end || '20:00'}"></div></div>
       <label class="check"><input type="checkbox" name="allday" ${ev.start || isNew ? '' : 'checked'}> All day</label>
-      <label class="check"><input type="checkbox" name="busy" ${ev.busy ? 'checked' : ''}> I'm not free (show me as busy)</label>
-      <label class="check"><input type="checkbox" name="private" ${ev.private ? 'checked' : ''}> Private. Friends just see "Busy"</label>
+      <label class="check"><input type="checkbox" name="busy" ${ev.busy ? 'checked' : ''}> I'm not free then</label>
+      <label class="check"><input type="checkbox" name="private" ${ev.private ? 'checked' : ''}> Keep it private (friends see "Busy")</label>
       <p class="field-hint" id="privnote" ${ev.private ? '' : 'hidden'}>${U ? 'Only you can see the details, on any phone you sign in on.' : 'The details stay on this phone only.'}</p>
       <div class="actions">${isNew ? '' : '<button type="button" class="btn danger" data-del>Delete</button>'}<span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Save</button></div>
     </form>`, el => {
@@ -914,7 +940,7 @@ function eventDialog(ev) {
       }
       closeDialog();
       await op({ type: 'saveEvent', memberId: m.id, event: { id: ev.id, title: priv ? 'Busy' : f.title.value, date: f.date.value, until: f.until.value, start: f.allday.checked ? '' : f.start.value, end: f.allday.checked ? '' : f.end.value, busy: f.busy.checked, private: priv } });
-      toast('Saved');
+      toast(priv ? 'Saved. Friends see "Busy".' : 'Saved');
     };
   });
 }
@@ -932,11 +958,13 @@ function pickDialog(ds) {
   });
 }
 
+// You leave from "My shifts and hours". People with an account can only be removed by themselves or an admin.
+const canRemove = m => m.id !== me()?.id && (!m.userId || !!U?.isAdmin);
 function groupDialog() {
   const g = S.group;
   openDialog(`${head('Calendar settings')}
     <form id="gf"><label for="gn">Calendar name</label><div class="row"><input id="gn" name="name" value="${esc(g.name)}" maxlength="50"><button class="btn small">Save</button></div></form>
-    <div class="section"><h3>People</h3><p>Anyone with the link can see this calendar and join.</p><div class="list">${g.members.map(m => `<div class="item"><span class="dot" style="--c:${m.color}"></span><span class="grow name">${esc(m.name)}${m.id === me()?.id ? ' <span class="muted">(you)</span>' : ''}</span><button class="btn danger small" data-rm="${m.id}">Remove</button></div>`).join('') || '<div class="empty">No one yet</div>'}</div></div>
+    <div class="section"><h3>People</h3><p>Anyone with the link can see this calendar and join.</p><div class="list">${g.members.map(m => `<div class="item"><span class="dot" style="--c:${m.color}"></span><span class="grow name">${esc(m.name)}${m.id === me()?.id ? ' <span class="muted">(you)</span>' : ''}</span>${canRemove(m) ? `<button class="btn danger small" data-rm="${m.id}">Remove</button>` : ''}</div>`).join('') || '<div class="empty">No one yet</div>'}</div></div>
     <div class="actions" style="justify-content:space-between"><a class="btn small" href="/">All calendars</a><button class="btn primary small" data-share>Invite friends</button></div>`, el => {
     const f = el.querySelector('#gf');
     f.onsubmit = async e => { e.preventDefault(); await op({ type: 'rename', name: f.name.value }); toast('Saved'); };
@@ -962,56 +990,51 @@ function accountDialog(open = '') {
       ? `<div class="list">${u.recurring.map(r => `<button class="item" data-arule="${r.id}"><div class="grow"><div class="name">${esc(r.label)}</div><div class="meta">${dayList(r.days)} · ${r.start}–${r.end}${r.every > 1 ? ` · every ${r.every} weeks` : ''}</div></div><span class="go">Edit ›</span></button>`).join('') || '<div class="empty">None yet</div>'}</div>
          <div class="actions"><button class="btn small" data-arule="">+ Add hours</button></div>`
       : '<p>You show as free every day.</p>';
+  // Inside a calendar, shifts and hours are changed from "My shifts and hours", so they're left out here.
+  const inCal = !!(groupId && me());
   openDialog(`${head('My account')}
     <p class="muted">Signed in as <b style="color:var(--ink)">${esc(u.username)}</b></p>
 
-    <form id="acc-prof" class="section"><h3>Profile</h3>
+    <form id="acc-prof" class="section"><h3>Name and colour</h3>
       <label for="an">Name</label><input id="an" name="name" value="${esc(u.name)}" maxlength="24" required>
       <label>Colour</label>${colorPicker('color', u.color)}
-      <label>How do you work?</label>
-      <div class="choice">${KINDS.map(([v, t, s]) => `<label><input type="radio" name="kind" value="${v}" ${u.kind === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>
-      <p class="field-hint">Name and colour change in all your calendars.</p>
-      <div class="actions"><button class="btn primary small">Save profile</button></div>
+      <p class="field-hint">Changes in all your calendars.</p>
+      ${inCal ? '' : `<label>How do you work?</label>
+      <div class="choice">${KINDS.map(([v, t, s]) => `<label><input type="radio" name="kind" value="${v}" ${u.kind === v ? 'checked' : ''}><span><b>${t}</b><small>${s}</small></span></label>`).join('')}</div>`}
+      <div class="actions"><button class="btn primary small">Save</button></div>
     </form>
 
-    <div class="section"><h3>${u.kind === 'shift' ? 'My shift types' : 'My working hours'}</h3>
-      <p>Used when you join a new calendar. To change a calendar you're in, open it and tap your name.</p>
+    ${inCal ? '' : `<div class="section"><h3>${u.kind === 'shift' ? 'My shifts' : 'My working hours'}</h3>
+      <p>Copied into each new calendar you join. To change a calendar you're in, open it and tap your name.</p>
       ${hoursList}
-    </div>
+    </div>`}
 
-    <div class="section"><h3>Add another device</h3>
-      <p>Get a code, then on your other phone tap <b>Sign in</b> and <b>Sign in with a code</b>.</p>
+    <div class="section"><h3>Sign in on another phone</h3>
+      <p>Get a code here. On the other phone, tap <b>Sign in</b>, then <b>Sign in with a code</b>.</p>
       <div id="code-out"></div>
       <div class="actions" style="justify-content:flex-start"><button class="btn small" data-acc="code">Get a sign-in code</button></div>
     </div>
 
-    <div class="section"><h3>Password</h3>
-      ${open === 'password' ? `<form id="acc-pw">
+    <div class="list acc-list">
+      ${open === 'password' ? `<form id="acc-pw" class="acc-open"><h3>Change password</h3>
         ${pwField('pcur', 'current', 'Current password', 'current-password')}
         ${pwField('pnew', 'next', 'New password', 'new-password', 'At least 6 characters. Your other phones will be signed out.')}
         <div id="pw-err"></div>
         <div class="actions"><button type="button" class="btn small" data-acc="close">Cancel</button><button class="btn primary small">Change password</button></div>
-      </form>` : '<div class="actions" style="justify-content:flex-start"><button class="btn small" data-acc="password">Change password</button></div>'}
-    </div>
-
-    <div class="section"><h3>Sign out</h3>
-      <p>Your calendars stay safe. Sign in again any time.</p>
-      <div class="actions" style="justify-content:flex-start"><button class="btn small" data-acc="signout">Sign out on this phone</button>
-        ${u.isAdmin ? '<a class="btn quiet small" href="/admin">Admin page</a>' : ''}</div>
-    </div>
-
-    <div class="section danger-zone"><h3>Delete account</h3>
-      ${open === 'delete' ? `<form id="acc-del">
+      </form>` : '<button class="item" data-acc="password"><div class="grow"><div class="name">Change password</div></div><span class="go">›</span></button>'}
+      <button class="item" data-acc="signout"><div class="grow"><div class="name">Sign out on this phone</div><div class="meta">Your calendars stay safe. Sign in again any time.</div></div><span class="go">›</span></button>
+      ${u.isAdmin ? '<a class="item" href="/admin"><div class="grow"><div class="name">Admin page</div><div class="meta">Everyone\'s accounts and calendars</div></div><span class="go">›</span></a>' : ''}
+      ${open === 'delete' ? `<form id="acc-del" class="acc-open danger-zone"><h3>Delete my account</h3>
         <p>This removes you from every calendar and deletes your shifts and events. It can't be undone.</p>
         ${pwField('pdel', 'password', 'Type your password to confirm', 'current-password')}
         <div id="del-err"></div>
         <div class="actions"><button type="button" class="btn small" data-acc="close">Cancel</button><button class="btn danger-solid small">Delete forever</button></div>
-      </form>` : `<p>Removes you from all your calendars.</p><div class="actions" style="justify-content:flex-start"><button class="btn danger small" data-acc="delete">Delete my account</button></div>`}
+      </form>` : '<button class="item danger-item" data-acc="delete"><div class="grow"><div class="name">Delete my account</div><div class="meta">Removes you from all your calendars</div></div><span class="go">›</span></button>'}
     </div>`, el => {
     const pf = el.querySelector('#acc-prof');
     pf.onsubmit = async e => {
       e.preventDefault();
-      const kind = pf.kind.value;
+      const kind = pf.kind?.value || u.kind;
       const ch = { name: pf.name.value.trim(), color: pf.color.value, kind };
       if (!ch.name) return toast('Add your name');
       if (kind === 'office' && !u.recurring.length) ch.recurring = [defaultRule()];
@@ -1110,7 +1133,12 @@ $('#app').addEventListener('click', async e => {
     if (S.paint !== undefined && me()) return;
     const [y, mo] = d.day.split('-').map(Number);
     if (mo - 1 !== S.month) { S.year = y; S.month = mo - 1; }
-    return render();
+    render();
+    // Bring the day's details into view if they're hidden below the grid or the bottom bar.
+    const top = $('#day')?.getBoundingClientRect().top;
+    const room = innerHeight - ($('.bar')?.offsetHeight || 0);
+    if (top > room - 140) scrollBy({ top: top - room + 260, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    return;
   }
   if (d.paint !== undefined) { S.paint = d.paint || null; return render(); }
   if (d.view) { setView(d.view); return render(); }
@@ -1150,7 +1178,7 @@ $('#app').addEventListener('click', async e => {
     case 'prev': S.month--; if (S.month < 0) { S.month = 11; S.year--; } return render();
     case 'next': S.month++; if (S.month > 11) { S.month = 0; S.year++; } return render();
     case 'today': S.year = now.getFullYear(); S.month = now.getMonth(); S.selected = today(); return render();
-    case 'edit': S.paint = me().shiftTypes[0]?.id ?? null; S.year = parse(S.selected).getFullYear(); S.month = parse(S.selected).getMonth(); return render();
+    case 'edit': startPaint(); render(); return scrollTo(0, 0);
     case 'done': S.paint = undefined; toast('Saved'); return render();
     case 'add-event': return eventDialog();
     case 'me': return meDialog();

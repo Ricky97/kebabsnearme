@@ -29,7 +29,10 @@ async function api(path, body) {
 
 function toast(msg, bad) {
   const t = $('#toast'); t.textContent = msg; t.classList.toggle('bad', !!bad); t.classList.add('show');
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), bad ? 4000 : 2400);
+  // A popover, so it shows on top of an open dialog too.
+  if (t.showPopover) { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); }
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { t.classList.remove('show'); if (t.hidePopover && t.matches(':popover-open')) t.hidePopover(); }, bad ? 4000 : 2400);
 }
 
 const S = { me: null, data: null, tab: 'people', q: '' };
@@ -164,7 +167,7 @@ function personCard(u) {
         ? `<div class="links">${u.calendars.map(c => `<a href="/g/${encodeURIComponent(c.id)}">${esc(c.name || 'Untitled')}</a>`).join('')}</div>`
         : '<p class="sub" style="margin-top:8px">Not in any calendar</p>'}
       <div class="row-btns">
-        <button class="btn small" data-act="code" data-id="${esc(u.id)}">Make sign-in code</button>
+        <button class="btn small" data-act="code" data-id="${esc(u.id)}">Get a sign-in code</button>
         <button class="btn small" data-act="reset" data-id="${esc(u.id)}">Reset password</button>
         ${you ? '' : `<button class="btn danger small" data-act="delUser" data-id="${esc(u.id)}">Delete</button>`}
       </div>
@@ -182,7 +185,7 @@ function calendarCard(c) {
       <div class="head">
         <div class="grow">
           <h2>${esc(c.name || 'Untitled')}</h2>
-          <div class="sub"><span class="nw">Made ${fmtDate(c.createdAt)}</span> · <span class="nw">last change ${fmtDate(c.updatedAt)}</span></div>
+          <div class="sub"><span class="nw">Made ${fmtDate(c.createdAt)}</span> · <span class="nw">changed ${fmtDate(c.updatedAt)}</span></div>
         </div>
         <a class="btn small" href="/g/${encodeURIComponent(c.id)}">Open</a>
       </div>
@@ -263,7 +266,7 @@ const actions = {
     const u = userById(id);
     await run({ type: 'signInCode', userId: id }, r => {
       openDialog(`${head('Sign-in code')}
-        <p>For <b>${esc(u.name || u.username)}</b>. They type this in the app to sign in:</p>
+        <p>For <b>${esc(u.name || u.username)}</b>. On their phone they tap <b>Sign in</b>, then <b>Sign in with a code</b>, and type:</p>
         <div class="big-code">${esc(r.code)}</div>
         <p class="muted center">Works once, for 10 minutes.</p>
         <div class="actions"><button class="btn" id="cp">Copy</button><button class="btn primary" data-close>Done</button></div>`);
