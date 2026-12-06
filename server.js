@@ -41,7 +41,6 @@ function postgresStorage(url) {
   // Hosted databases (Supabase, Neon) need SSL. Drop sslmode from the URL so our ssl setting applies.
   const local = /localhost|127\.0\.0\.1/.test(url);
   const clean = url.replace(/([?&])sslmode=[^&]*&?/, '$1').replace(/[?&]$/, '');
-  try { console.log('database host:', new URL(clean).hostname); } catch {}
   const pool = new Pool({ connectionString: clean, max: 3, ssl: local ? false : { rejectUnauthorized: false } });
   let ready;
   // Row level security with no policies blocks Supabase's public API from the table. The app's own role owns it, so it still has access.
