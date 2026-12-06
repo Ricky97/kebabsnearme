@@ -66,16 +66,21 @@ const S = {
 };
 const me = () => S.group?.members.find(m => m.id === S.me);
 
+// Saves can overlap when you tap quickly. Only the last reply updates the screen,
+// so an older reply never hides a day you've just tapped.
+let pending = 0;
 async function op(body) {
+  pending++;
   try {
     const { group, result } = await api(`/g/${groupId}/op`, body);
-    S.group = group; render();
+    if (pending === 1) { S.group = group; render(); }
     return result;
-  } catch (e) { toast(e.message); refresh(); }
+  } catch (e) { toast(e.message); pending === 1 && refresh(true); }
+  finally { pending--; }
 }
 
-async function refresh() {
-  if (!groupId || document.hidden || refresh.busy || drag) return;
+async function refresh(force) {
+  if (!groupId || document.hidden || refresh.busy || drag || (pending && !force)) return;
   refresh.busy = true;
   try {
     S.group = await api('/g/' + groupId);
@@ -490,7 +495,7 @@ $('#app').addEventListener('touchend', e => {
 });
 
 // keep in sync with friends
-setInterval(refresh, 15000);
-document.addEventListener('visibilitychange', refresh);
+setInterval(() => refresh(), 15000);
+document.addEventListener('visibilitychange', () => refresh());
 
 if (groupId) { $('#app').innerHTML = '<div class="hud mono"><span class="frame">ROSTER</span><span>LOADING…</span></div>'; refresh(); } else render();
